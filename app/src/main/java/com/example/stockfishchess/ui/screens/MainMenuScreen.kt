@@ -46,6 +46,11 @@ import androidx.compose.ui.unit.dp
 import com.example.stockfishchess.R
 import kotlin.math.min
 
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.foundation.layout.size
 
@@ -121,12 +126,8 @@ fun MainMenuScreen(
                         onCustomSetupClick = onCustomSetupClick,
                         onSettingsClick = onSettingsClick
                     )
-                    Spacer(modifier = Modifier.height(32.dp))
-                    Text(
-                        text = "Powered by Stockfish 19",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textSecondary
-                    )
+                    Spacer(modifier = Modifier.height(24.dp))
+                    FooterCredits()
                 }
             }
         } else {
@@ -166,13 +167,8 @@ fun MainMenuScreen(
                         onSettingsClick = onSettingsClick
                     )
 
-                    Spacer(modifier = Modifier.height(if (needsScroll) 24.dp else 40.dp))
-
-                    Text(
-                        text = "Powered by Stockfish 19",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textSecondary
-                    )
+                    Spacer(modifier = Modifier.height(if (needsScroll) 16.dp else 24.dp))
+                    FooterCredits()
                 }
             }
         }
@@ -237,6 +233,43 @@ private fun MainMenuButtons(
             .height(54.dp)
     ) {
         Text("Settings", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun FooterCredits() {
+    val colors = com.example.stockfishchess.ui.theme.LocalAppColors.current
+    val uriHandler = LocalUriHandler.current
+    val haptic = LocalHapticFeedback.current
+
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            text = "Powered by Stockfish 19",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.textSecondary
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Text(
+                text = "Developed by konainm | ",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textSecondary
+            )
+            Text(
+                text = "GitHub",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.accent,
+                fontWeight = FontWeight.SemiBold,
+                textDecoration = TextDecoration.Underline,
+                modifier = Modifier.clickable {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    uriHandler.openUri("https://github.com/konainm/SmartChess")
+                }
+            )
+        }
     }
 }
 
