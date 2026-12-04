@@ -1,0 +1,677 @@
+package com.example.stockfishchess.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ElevatedButton
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import com.example.stockfishchess.ui.components.ChessBoard
+import com.example.stockfishchess.ui.components.PieceView
+import com.example.stockfishchess.utils.DeviceInfo
+import com.github.bhlangonijr.chesslib.Board
+import com.github.bhlangonijr.chesslib.Piece
+import com.github.bhlangonijr.chesslib.Side
+import com.github.bhlangonijr.chesslib.Square
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+private val BoardFenSaver = Saver<Board, String>(
+    save = { it.fen },
+    restore = { fen -> Board().apply { loadFromFen(fen) } }
+)
+
+internal fun updateSquarePiece(board: Board, square: Square, newPiece: Piece) {
+    val existing = board.getPiece(square)
+    if (existing != Piece.NONE) {
+        board.unsetPiece(existing, square)
+    }
+    if (newPiece != Piece.NONE) {
+        board.setPiece(newPiece, square)
+    }
+}
+
+internal fun isSquareAdjacent(a: Square, b: Square): Boolean {
+    if (a == Square.NONE || b == Square.NONE) return false
+    return abs(a.file.ordinal - b.file.ordinal) <= 1 &&
+        abs(a.rank.ordinal - b.rank.ordinal) <= 1
+}
+
+internal fun countPiecesOnBoard(board: Board, target: Piece): Int =
+    Square.entries.count { it != Square.NONE && board.getPiece(it) == target }
+
+internal fun validateKingPlacement(board: Board, pieceToPlace: Piece, targetSquare: Square): String? {
+    if (pieceToPlace != Piece.WHITE_KING && pieceToPlace != Piece.BLACK_KING) return null
+
+    if (countPiecesOnBoard(board, pieceToPlace) >= 1) {
+        val colorName = if (pieceToPlace == Piece.WHITE_KING) "White" else "Black"
+        return "Only one $colorName King is allowed on the board."
+    }
+
+    val oppositeKing = if (pieceToPlace == Piece.WHITE_KING) Piece.BLACK_KING else Piece.WHITE_KING
+    val oppositeKingSq = Square.entries.firstOrNull {
+        it != Square.NONE && board.getPiece(it) == oppositeKing
+    }
+    if (oppositeKingSq != null && isSquareAdjacent(targetSquare, oppositeKingSq)) {
+        return "White and Black Kings cannot be placed adjacent to each other."
+    }
+    return null
+}
+
+internal fun validateStartPosition(board: Board, sideToMove: Side): String? {
+    val whiteKingCount = countPiecesOnBoard(board, Piece.WHITE_KING)
+    val blackKingCount = countPiecesOnBoard(board, Piece.BLACK_KING)
+    if (whiteKingCount != 1 || blackKingCount != 1) {
+        return "Both sides must have exactly one King on the board before starting."
+    }
+    val wkSq = Square.entries.first { it != Square.NONE && board.getPiece(it) == Piece.WHITE_KING }
+    val bkSq = Square.entries.first { it != Square.NONE && board.getPiece(it) == Piece.BLACK_KING }
+    if (isSquareAdjacent(wkSq, bkSq)) {
+        return "White and Black Kings cannot be placed adjacent to each other."
+    }
+
+    val fenParts = board.fen.split(" ").toMutableList()
+    if (fenParts.size >= 2) {
+        fenParts[1] = if (sideToMove == Side.WHITE) "w" else "b"
+    }
+    val checkBoard = Board()
+    checkBoard.loadFromFen(fenParts.joinToString(" "))
+    val opponentKingSq = if (sideToMove == Side.WHITE) bkSq else wkSq
+    if (checkBoard.squareAttackedBy(opponentKingSq, sideToMove) != 0L) {
+        val oppName = if (sideToMove == Side.WHITE) "Black" else "White"
+        return "$oppName King cannot already be in check when it is ${sideToMove.name.lowercase().replaceFirstChar { it.uppercase() }}'s turn."
+    }
+    return null
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CustomSetupScreen(
+    onFeedback: () -> Unit = {},
+    onStartGame: (fen: String, playerColor: Side, elo: Int) -> Unit
+) {
+    val colors = com.example.stockfishchess.ui.theme.LocalAppColors.current
+    var board by rememberSaveable(stateSaver = BoardFenSaver) { mutableStateOf(Board().apply { clear() }) }
+    var selectedSquare by rememberSaveable { mutableStateOf<Square?>(null) }
+    var selectedPieceToPlace by rememberSaveable { mutableStateOf(Piece.WHITE_PAWN) }
+    var sideToMove by rememberSaveable { mutableStateOf(Side.WHITE) }
+    var isEngineNext by rememberSaveable { mutableStateOf(false) }
+    var selectedElo by rememberSaveable { mutableFloatStateOf(3650f) }
+    var setupErrorMessage by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val whitePieces = listOf(
+        Piece.WHITE_PAWN, Piece.WHITE_KNIGHT, Piece.WHITE_BISHOP,
+        Piece.WHITE_ROOK, Piece.WHITE_QUEEN, Piece.WHITE_KING
+    )
+    val blackPieces = listOf(
+        Piece.BLACK_PAWN, Piece.BLACK_KNIGHT, Piece.BLACK_BISHOP,
+        Piece.BLACK_ROOK, Piece.BLACK_QUEEN, Piece.BLACK_KING
+    )
+
+    val handleSquareClick: (Square) -> Unit = { square ->
+        val newBoard = board.clone()
+        val existingPiece = newBoard.getPiece(square)
+        if (existingPiece == selectedPieceToPlace) {
+            updateSquarePiece(newBoard, square, Piece.NONE)
+            board = newBoard
+            setupErrorMessage = null
+            onFeedback()
+        } else {
+            val candidateBoard = newBoard.clone().also {
+                updateSquarePiece(it, square, Piece.NONE)
+            }
+            val placementError = validateKingPlacement(candidateBoard, selectedPieceToPlace, square)
+            if (placementError != null) {
+                setupErrorMessage = placementError
+                onFeedback()
+            } else {
+                updateSquarePiece(newBoard, square, selectedPieceToPlace)
+                board = newBoard
+                setupErrorMessage = null
+                onFeedback()
+            }
+        }
+    }
+
+    val handleSquareLongClick: (Square) -> Unit = { square ->
+        val newBoard = board.clone()
+        if (newBoard.getPiece(square) != Piece.NONE) {
+            updateSquarePiece(newBoard, square, Piece.NONE)
+            board = newBoard
+            setupErrorMessage = null
+            onFeedback()
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.backgroundBrush)
+    ) {
+        val isWideLayout = maxWidth > maxHeight && maxWidth >= 560.dp
+
+        if (isWideLayout) {
+            val boardSize = minOf(maxHeight - 88.dp, maxWidth * 0.46f).coerceAtLeast(200.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(20.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = "Custom Board Setup",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Tap to place/replace • Tap same or long-press to clear",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.accent,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(boardSize)
+                            .clip(RoundedCornerShape(12.dp))
+                            .border(2.dp, colors.boardBorder, RoundedCornerShape(12.dp))
+                    ) {
+                        ChessBoard(
+                            board = board,
+                            selectedSquare = selectedSquare,
+                            showCheckHighlight = false,
+                            onSquareClick = handleSquareClick,
+                            onSquareLongClick = handleSquareLongClick,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    CustomSetupControls(
+                        whitePieces = whitePieces,
+                        blackPieces = blackPieces,
+                        selectedPieceToPlace = selectedPieceToPlace,
+                        sideToMove = sideToMove,
+                        isEngineNext = isEngineNext,
+                        selectedElo = selectedElo,
+                        onSelectPiece = {
+                            selectedPieceToPlace = it
+                            onFeedback()
+                        },
+                        onSideToMoveChange = {
+                            sideToMove = it
+                            onFeedback()
+                        },
+                        onIsEngineNextChange = {
+                            isEngineNext = it
+                            onFeedback()
+                        },
+                        onClearBoard = {
+                            board = Board().apply { clear() }
+                            setupErrorMessage = null
+                            onFeedback()
+                        },
+                        onEloChange = { raw ->
+                            val snapped = ((raw / 50f).roundToInt() * 50).coerceIn(500, 3650)
+                            if (snapped != selectedElo.roundToInt()) {
+                                selectedElo = snapped.toFloat()
+                                onFeedback()
+                            }
+                        },
+                        onStartClick = {
+                            val startError = validateStartPosition(board, sideToMove)
+                            if (startError != null) {
+                                setupErrorMessage = startError
+                                onFeedback()
+                            } else {
+                                val fenParts = board.fen.split(" ").toMutableList()
+                                if (fenParts.size >= 2) {
+                                    fenParts[1] = if (sideToMove == Side.WHITE) "w" else "b"
+                                }
+                                val finalFen = fenParts.joinToString(" ")
+                                val playerColor = if (isEngineNext) sideToMove.flip() else sideToMove
+                                onStartGame(finalFen, playerColor, selectedElo.toInt())
+                            }
+                        }
+                    )
+                }
+            }
+        } else {
+            val boardSize = minOf(maxWidth - 40.dp, 480.dp).coerceAtLeast(220.dp)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState()),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 560.dp)
+                        .padding(horizontal = 20.dp, vertical = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = "Custom Board Setup",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Tap to place/replace • Tap same or long-press to clear",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.accent,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Box(
+                        modifier = Modifier
+                            .size(boardSize)
+                            .clip(RoundedCornerShape(12.dp))
+                            .border(2.dp, colors.boardBorder, RoundedCornerShape(12.dp))
+                    ) {
+                        ChessBoard(
+                            board = board,
+                            selectedSquare = selectedSquare,
+                            showCheckHighlight = false,
+                            onSquareClick = handleSquareClick,
+                            onSquareLongClick = handleSquareLongClick,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    CustomSetupControls(
+                        whitePieces = whitePieces,
+                        blackPieces = blackPieces,
+                        selectedPieceToPlace = selectedPieceToPlace,
+                        sideToMove = sideToMove,
+                        isEngineNext = isEngineNext,
+                        selectedElo = selectedElo,
+                        onSelectPiece = { selectedPieceToPlace = it },
+                        onSideToMoveChange = {
+                            sideToMove = it
+                            onFeedback()
+                        },
+                        onIsEngineNextChange = {
+                            isEngineNext = it
+                            onFeedback()
+                        },
+                        onClearBoard = {
+                            board = Board().apply { clear() }
+                            setupErrorMessage = null
+                            onFeedback()
+                        },
+                        onEloChange = { raw ->
+                            val snapped = ((raw / 50f).roundToInt() * 50).coerceIn(500, 3650)
+                            if (snapped != selectedElo.roundToInt()) {
+                                selectedElo = snapped.toFloat()
+                                onFeedback()
+                            }
+                        },
+                        onStartClick = {
+                            val startError = validateStartPosition(board, sideToMove)
+                            if (startError != null) {
+                                setupErrorMessage = startError
+                                onFeedback()
+                            } else {
+                                val fenParts = board.fen.split(" ").toMutableList()
+                                if (fenParts.size >= 2) {
+                                    fenParts[1] = if (sideToMove == Side.WHITE) "w" else "b"
+                                }
+                                val finalFen = fenParts.joinToString(" ")
+                                val playerColor = if (isEngineNext) sideToMove.flip() else sideToMove
+                                onStartGame(finalFen, playerColor, selectedElo.toInt())
+                            }
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    if (setupErrorMessage != null) {
+        AlertDialog(
+            onDismissRequest = { setupErrorMessage = null },
+            containerColor = colors.dialogBg,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textBody,
+            title = { Text("Invalid Board Setup", fontWeight = FontWeight.Bold) },
+            text = { Text(setupErrorMessage!!) },
+            confirmButton = {
+                ElevatedButton(
+                    onClick = { setupErrorMessage = null },
+                    colors = ButtonDefaults.elevatedButtonColors(
+                        containerColor = colors.buttonPrimaryBg,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text("OK")
+                }
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CustomSetupControls(
+    whitePieces: List<Piece>,
+    blackPieces: List<Piece>,
+    selectedPieceToPlace: Piece,
+    sideToMove: Side,
+    isEngineNext: Boolean,
+    selectedElo: Float,
+    onSelectPiece: (Piece) -> Unit,
+    onSideToMoveChange: (Side) -> Unit,
+    onIsEngineNextChange: (Boolean) -> Unit,
+    onClearBoard: () -> Unit,
+    onEloChange: (Float) -> Unit,
+    onStartClick: () -> Unit
+) {
+    val colors = com.example.stockfishchess.ui.theme.LocalAppColors.current
+
+    // Piece Picker Card
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = colors.cardBg),
+        border = BorderStroke(1.dp, colors.cardBorder)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            listOf(whitePieces, blackPieces).forEachIndexed { rowIdx, rowPieces ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    rowPieces.forEach { piece ->
+                        val isSelected = selectedPieceToPlace == piece
+                        Box(
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (isSelected) Color(0xFFEBECD0) else Color(0xFF7B93C4))
+                                .border(
+                                    width = if (isSelected) 2.dp else 1.dp,
+                                    color = if (isSelected) colors.activeCardBorder else Color(0x55B8D4FF),
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .clickable { onSelectPiece(piece) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            PieceView(piece = piece, modifier = Modifier.size(34.dp))
+                        }
+                    }
+                }
+                if (rowIdx == 0) Spacer(modifier = Modifier.height(8.dp))
+            }
+        }
+    }
+
+    Spacer(modifier = Modifier.height(12.dp))
+
+    // Turn Order & Clear Board Card
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = colors.cardBg),
+        border = BorderStroke(1.dp, colors.cardBorder)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Side to Move Next",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(Side.WHITE to "White", Side.BLACK to "Black").forEach { (side, label) ->
+                        val isSelected = sideToMove == side
+                        UniformToggleChip(
+                            label = label,
+                            isSelected = isSelected,
+                            onClick = { onSideToMoveChange(side) }
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Who Moves Next",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(false to "Human", true to "Engine").forEach { (engineFirst, label) ->
+                        val isSelected = isEngineNext == engineFirst
+                        UniformToggleChip(
+                            label = label,
+                            isSelected = isSelected,
+                            onClick = { onIsEngineNextChange(engineFirst) }
+                        )
+                    }
+                }
+            }
+
+            OutlinedButton(
+                onClick = onClearBoard,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, colors.accent),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Clear Board")
+            }
+        }
+    }
+
+    Spacer(modifier = Modifier.height(12.dp))
+
+    // Stockfish Strength Card
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = colors.cardBg),
+        border = BorderStroke(1.dp, colors.cardBorder)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Stockfish Strength",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = formatStrengthLabel(selectedElo.roundToInt()),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.accent
+                )
+            }
+            val sliderColors = SliderDefaults.colors(
+                thumbColor = colors.accent,
+                activeTrackColor = colors.progressActive,
+                inactiveTrackColor = colors.chipUnselectedBg,
+                activeTickColor = Color.Transparent,
+                inactiveTickColor = Color.Transparent
+            )
+            Slider(
+                value = selectedElo,
+                onValueChange = onEloChange,
+                valueRange = 500f..3650f,
+                steps = 62,
+                colors = sliderColors,
+                track = { sliderState ->
+                    SliderDefaults.Track(
+                        sliderState = sliderState,
+                        colors = sliderColors,
+                        drawStopIndicator = null,
+                        drawTick = { _, _ -> }
+                    )
+                }
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("Min", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                Text("3650 (Max)", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            val context = LocalContext.current
+            val hwInfo = remember { DeviceInfo.getHardwareInfo(context) }
+            Text(
+                text = "Processor: ${hwInfo.processorName}",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.accent
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = if (hwInfo.ramGb > 0) "${hwInfo.cores} Cores • ${hwInfo.ramGb} GB RAM" else "${hwInfo.cores} Cores",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textSecondary
+            )
+        }
+    }
+
+    Spacer(modifier = Modifier.height(16.dp))
+
+    ElevatedButton(
+        onClick = onStartClick,
+        shape = RoundedCornerShape(16.dp),
+        colors = ButtonDefaults.elevatedButtonColors(
+            containerColor = colors.buttonPrimaryBg,
+            contentColor = Color.White
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(54.dp)
+    ) {
+        Text(
+            text = "Start Game from Position",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold
+        )
+    }
+}
+
+@Composable
+private fun UniformToggleChip(
+    label: String,
+    isSelected: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = com.example.stockfishchess.ui.theme.LocalAppColors.current
+    Surface(
+        modifier = Modifier
+            .width(84.dp)
+            .height(38.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(10.dp),
+        color = if (isSelected) colors.chipSelectedBg else colors.chipUnselectedBg,
+        border = BorderStroke(
+            width = if (isSelected) 1.5.dp else 1.dp,
+            color = if (isSelected) colors.chipSelectedBorder else colors.chipUnselectedBorder
+        )
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                color = if (isSelected) Color.White else colors.textBody,
+                maxLines = 1,
+                softWrap = false,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}

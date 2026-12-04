@@ -1,0 +1,82 @@
+package com.example.stockfishchess.utils
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
+
+enum class ThemeMode(val label: String) {
+    SYSTEM("System Default"),
+    LIGHT("Light"),
+    DARK("Dark")
+}
+
+enum class BoardStyle(val label: String, val lightColor: Long, val darkColor: Long) {
+    GREEN("Green", 0xFFEBECD0, 0xFF739552),
+    BLUE("Blue", 0xFFdee3e6, 0xFF8ca2ad),
+    WOOD("Wood", 0xFFf0d9b5, 0xFFb58863),
+    BROWN("Brown", 0xFFEFE9E1, 0xFF9E7C65),
+    PURPLE("Purple", 0xFFDED0F1, 0xFF9C7CC6)
+}
+
+class SettingsManager(private val context: Context) {
+    companion object {
+        val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
+        val SHOW_CPU_USAGE = booleanPreferencesKey("show_cpu_usage")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val BOARD_STYLE = stringPreferencesKey("board_style")
+    }
+
+    val hapticsEnabledFlow: Flow<Boolean> = context.dataStore.data
+        .map { preferences ->
+            preferences[HAPTICS_ENABLED] ?: true
+        }
+
+    val showCpuUsageFlow: Flow<Boolean> = context.dataStore.data
+        .map { preferences ->
+            preferences[SHOW_CPU_USAGE] ?: true
+        }
+
+    val themeModeFlow: Flow<ThemeMode> = context.dataStore.data
+        .map { preferences ->
+            val raw = preferences[THEME_MODE]
+            ThemeMode.entries.firstOrNull { it.name == raw } ?: ThemeMode.SYSTEM
+        }
+
+    val boardStyleFlow: Flow<BoardStyle> = context.dataStore.data
+        .map { preferences ->
+            val raw = preferences[BOARD_STYLE]
+            BoardStyle.entries.firstOrNull { it.name == raw } ?: BoardStyle.GREEN
+        }
+
+    suspend fun setHapticsEnabled(enabled: Boolean) {
+        context.dataStore.edit { preferences ->
+            preferences[HAPTICS_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setShowCpuUsage(enabled: Boolean) {
+        context.dataStore.edit { preferences ->
+            preferences[SHOW_CPU_USAGE] = enabled
+        }
+    }
+
+    suspend fun setThemeMode(mode: ThemeMode) {
+        context.dataStore.edit { preferences ->
+            preferences[THEME_MODE] = mode.name
+        }
+    }
+
+    suspend fun setBoardStyle(style: BoardStyle) {
+        context.dataStore.edit { preferences ->
+            preferences[BOARD_STYLE] = style.name
+        }
+    }
+}
