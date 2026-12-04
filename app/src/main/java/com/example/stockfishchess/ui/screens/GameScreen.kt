@@ -498,9 +498,6 @@ fun GameScreen(
         ) { data ->
             Snackbar(
                 snackbarData = data,
-                containerColor = colors.dialogBg,
-                contentColor = colors.textPrimary,
-                actionColor = colors.accent,
                 shape = RoundedCornerShape(14.dp)
             )
         }
