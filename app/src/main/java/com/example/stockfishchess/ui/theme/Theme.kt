@@ -110,7 +110,9 @@ private val DarkColorScheme = darkColorScheme(
     secondary = Color(0xFF4F7EFF),
     tertiary = Color(0xFF7C4DFF),
     background = Color(0xFF070C20),
-    surface = Color(0xFF121D47)
+    surface = Color(0xFF121D47),
+    inverseSurface = Color(0xFF1E2952),
+    inverseOnSurface = Color(0xFFFFFFFF)
 )
 
 private val LightColorScheme = lightColorScheme(
@@ -118,7 +120,9 @@ private val LightColorScheme = lightColorScheme(
     secondary = Color(0xFF1A56DB),
     tertiary = Color(0xFF5B3CE8),
     background = Color(0xFFF3F6FF),
-    surface = Color(0xFFFFFFFF)
+    surface = Color(0xFFFFFFFF),
+    inverseSurface = Color(0xFF0F172A),
+    inverseOnSurface = Color(0xFFFFFFFF)
 )
 
 @Composable

@@ -498,6 +498,9 @@ fun GameScreen(
         ) { data ->
             Snackbar(
                 snackbarData = data,
+                containerColor = if (colors.isDark) Color(0xFF1E2952) else Color(0xFF0F172A),
+                contentColor = Color.White,
+                actionColor = colors.accent,
                 shape = RoundedCornerShape(14.dp)
             )
         }
