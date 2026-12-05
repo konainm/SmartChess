@@ -296,9 +296,12 @@ fun GameScreen(
     var playPositionElo by rememberSaveable { mutableFloatStateOf(3650f) }
     val coroutineScope = rememberCoroutineScope()
 
-    // Only initialize board orientation on entering the screen/mode—do NOT auto-flip on Swap Sides
+    // Initialize board orientation on entering screen/mode and on Nearby rematch color swap,
+    // while intentionally NOT auto-flipping on Swap Sides in 1P vs Engine mode.
     val initialFlipped = (gameMode == GameMode.ONE_PLAYER || isNearbyMode) && playerSide == Side.BLACK
-    var isFlipped by rememberSaveable(gameMode, isReplayMode) { mutableStateOf(initialFlipped) }
+    var isFlipped by rememberSaveable(gameMode, isReplayMode, if (isNearbyMode) playerSide else null) {
+        mutableStateOf(initialFlipped)
+    }
 
     val isCheckmate = isGameOver && gameOverMessage.startsWith("Checkmate")
     val isStalemate = isGameOver && gameOverMessage.startsWith("Stalemate")
