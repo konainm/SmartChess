@@ -1,21 +1,40 @@
-# Smart Chess
+# SmartChess
 
-A modern Android chess application built with Jetpack Compose, featuring a native C++ embedded **Stockfish 19** chess engine running on-device via JNI.
+An offline Android chess app built with Jetpack Compose and an embedded native C++ **Stockfish 19** engine running on-device via JNI.
 
-## Engine Features
+## Features
 
-- **Embedded Stockfish 19 Engine**: Native C++ Stockfish JNI integration compiled with ARM64/x86_64 NEON & DotProd SIMD optimizations and bundled NNUE evaluation.
-- **Adjustable ELO Strength (500 - 3650 ELO)**: Fine-tune engine strength from beginner to maximum grandmaster strength using native `UCI_LimitStrength` and adaptive depth controls.
-- **Engine Think Time Limit**: Configure per-move engine calculation limits from 3 to 60 seconds (or Unlimited).
-- **Natural Opponent Pacing**: Randomized thinking delays (1–3s) on fast calculations so low-strength games feel human and natural.
-- **Smart Move Hints**: One-tap engine hint calculations with clear visual board highlights for recommended moves.
+### Game Modes
+- **Play vs Engine**: On-device Stockfish 19 (NNUE) with adjustable strength from **500 to 3650 ELO**, configurable move time limits (3–60s or Unlimited), time controls (5, 10, 15 min, or Unlimited), and optional move hints.
+- **2P Nearby**: Direct phone-to-phone multiplayer over Bluetooth and Wi-Fi Direct using Google Nearby Connections (`P2P_POINT_TO_POINT`) with 4-digit match verification, saved display names, synced clocks, draw offers, and rematches.
+- **Pass & Play**: Local 2-player matches on one device with configurable piece orientations (Face White, Face Black, or Face-to-Face).
+- **Custom Board Setup**: Place pieces freely with strict FEN validation to play custom endgames or tactics against Stockfish.
 
-## Gameplay & Customization
+### Game Review, Viewer Mode & PGN
+- **Saved Games & Viewer Mode**: Save matches locally to review later in a read-only Viewer mode, or resume unfinished single-player and Pass & Play games.
+- **Stockfish Position Analysis**: Live White/Black evaluation bar, automatic move classifications (**Brilliant**, **Great**, **Best**, **Book**, **Mistake**, **Blunder**) displayed on both the board and move list, and an on-demand **Best Move** arrow overlay.
+- **Interactive Move History**: Standard FIDE SAN notation with capture, check, and checkmate highlighting. Tap any move in the PGN list to jump directly to that board state, or step forward and backward with animated piece movement.
+- **PGN Import & Export**: Import games from the clipboard or `.pgn` files (including tags, comments, variations, and custom FENs) straight into Viewer mode, and export standard PGNs via the Android share sheet or Save to Files.
 
-- **Modes**: 1-Player vs. Stockfish Engine & 2-Player Local Pass & Play.
-- **Custom Board Setup**: Freeform piece placement with FEN position validation to test custom puzzles or game scenarios.
-- **Adaptive Piece Orientations**: Support for Face-to-Face, Face-White, and Face-Black piece rotations for local 2-player matches.
-- **One-Tap Board Flipping**: Instantly flip board perspective during gameplay.
-- **Custom Board Styles**: 5 visual board color schemes (Green, Blue, Wood, Brown, Purple) with persistent DataStore configuration.
-- **Time Controls**: 5-minute, 10-minute, 15-minute, or Unlimited clocks with turn switching.
-- **Haptic Feedback**: Haptic vibrations for move executions, check states, board interactions, and UI controls.
+### Interface & Privacy
+- **100% Offline**: Runs completely on-device with no `INTERNET` permission, no accounts, and no analytics.
+- **Customization**: Light, Dark, and System themes; 5 board color schemes (Green, Blue, Wood, Brown, Purple); responsive portrait and landscape layouts; optional Engine CPU Load indicator; and toggleable haptic feedback.
+
+## Architecture & Tech Stack
+
+- **UI**: Kotlin, Jetpack Compose, Material 3, Navigation Compose (with Predictive Back)
+- **Engine**: Native C++17 Stockfish 19 via JNI (`CMake` + Android NDK), bundled `nn-1a298aa575a0.nnue`, runtime CPU dispatch (`ARMv8.2+DotProd` / `NEON` on `arm64-v8a`, `SSE4.1+POPCNT` on `x86_64`), 16 KB page-aligned native libraries
+- **Chess Logic & Storage**: `chesslib`, Jetpack DataStore Preferences, local atomic saved-game storage
+- **Local Multiplayer**: Google Play Services Nearby Connections
+
+## Building & Testing
+
+**Requirements**: Android Studio (JDK 17+), Android SDK (API 37), Android NDK 29, CMake 3.31+.
+
+```bash
+# Run JVM unit tests
+./gradlew testDebugUnitTest
+
+# Build debug APK
+./gradlew assembleDebug
+```
