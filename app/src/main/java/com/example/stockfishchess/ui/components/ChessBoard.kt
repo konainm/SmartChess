@@ -68,6 +68,8 @@ fun ChessBoard(
     selectedSquare: Square? = null,
     lastMove: Move? = null,
     hintMove: Move? = null,
+    preMove: Move? = null,
+    isPreMoveSelection: Boolean = false,
     moveIndex: Int = 0,
     moveClassification: MoveClassification? = null,
     legalTargetSquares: Set<Square> = emptySet(),
@@ -79,6 +81,10 @@ fun ChessBoard(
     val lightColor = Color(boardStyle.lightColor)
     val darkColor = Color(boardStyle.darkColor)
     val selectedHighlight = Color(0x884EE2FF)
+    val preMoveSelectedHighlight = Color(0xAAF07C7C)
+    val preMoveLightHighlight = Color(0xFFF07C7C)
+    val preMoveDarkHighlight = Color(0xFFD15B5B)
+    val preMoveBorder = Color(0xFFFFD6D6)
     val checkHighlight = Color(0xFFD32F2F)
     val checkBorder = Color(0xFFFF8A80)
     val lastMoveLightHighlight = Color(0xFFF6F669)
@@ -202,11 +208,13 @@ fun ChessBoard(
                         val isLastMoveSquare = lastMove != null && (square == lastMove.from || square == lastMove.to)
                         val isLastMoveTarget = lastMove != null && square == lastMove.to
                         val isHintSquare = hintMove != null && (square == hintMove.from || square == hintMove.to)
+                        val isPreMoveSquare = preMove != null && (square == preMove.from || square == preMove.to)
                         val isLegalTarget = square in legalTargetSquares
 
                         val squareColor = when {
-                            isSelected -> selectedHighlight
                             isCheckedKing -> checkHighlight
+                            isPreMoveSquare -> if (isLight) preMoveLightHighlight else preMoveDarkHighlight
+                            isSelected -> if (isPreMoveSelection) preMoveSelectedHighlight else selectedHighlight
                             isLastMoveSquare -> if (isLight) lastMoveLightHighlight else lastMoveDarkHighlight
                             else -> baseColor
                         }
@@ -221,6 +229,7 @@ fun ChessBoard(
                                 .then(
                                     when {
                                         isCheckedKing -> Modifier.border(2.5.dp, checkBorder)
+                                        isPreMoveSquare -> Modifier.border(2.dp, preMoveBorder)
                                         isLastMoveTarget -> Modifier.border(1.5.dp, Color(0xCCFFEE58))
                                         else -> Modifier
                                     }
@@ -263,14 +272,16 @@ fun ChessBoard(
 
                             if (isLegalTarget) {
                                 Canvas(modifier = Modifier.fillMaxSize()) {
+                                    val dotColor = if (isPreMoveSelection) Color(0x66C62828) else Color(0x55141E3C)
+                                    val ringColor = if (isPreMoveSelection) Color(0x88C62828) else Color(0x77141E3C)
                                     if (piece == Piece.NONE) {
                                         drawCircle(
-                                            color = Color(0x55141E3C),
+                                            color = dotColor,
                                             radius = size.minDimension * 0.16f
                                         )
                                     } else {
                                         drawCircle(
-                                            color = Color(0x77141E3C),
+                                            color = ringColor,
                                             radius = size.minDimension * 0.44f,
                                             style = Stroke(width = size.minDimension * 0.09f)
                                         )

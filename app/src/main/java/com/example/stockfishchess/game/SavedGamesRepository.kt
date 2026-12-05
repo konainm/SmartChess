@@ -41,7 +41,8 @@ data class SavedGame(
     val pieceOrientation: BoardPieceOrientation,
     val whitePlayerName: String,
     val blackPlayerName: String,
-    val isImportedPgn: Boolean = false
+    val isImportedPgn: Boolean = false,
+    val timeIncrementSeconds: Int = 0
 ) {
     fun toStandardPgn(): String {
         val safeFen = if (initialFen.isNotBlank() &&
@@ -105,7 +106,8 @@ object SavedGamesCodec {
                 game.pieceOrientation.name,
                 PipeCodec.escape(game.whitePlayerName),
                 PipeCodec.escape(game.blackPlayerName),
-                if (game.isImportedPgn) "1" else "0"
+                if (game.isImportedPgn) "1" else "0",
+                game.timeIncrementSeconds.coerceIn(0, TimeControls.MAX_INCREMENT_SECONDS).toString()
             )
             sb.append(fields.joinToString("|")).append('\n')
         }
@@ -148,6 +150,8 @@ object SavedGamesCodec {
             val whiteName = PipeCodec.unescape(parts[15]).ifBlank { "White" }
             val blackName = PipeCodec.unescape(parts[16]).ifBlank { "Black" }
             val isImportedPgn = parts.getOrNull(17) == "1"
+            val timeIncrementSeconds = (parts.getOrNull(18)?.toIntOrNull() ?: 0)
+                .coerceIn(0, TimeControls.MAX_INCREMENT_SECONDS)
 
             result.add(
                 SavedGame(
@@ -168,7 +172,8 @@ object SavedGamesCodec {
                     pieceOrientation = pieceOrientation,
                     whitePlayerName = whiteName,
                     blackPlayerName = blackName,
-                    isImportedPgn = isImportedPgn
+                    isImportedPgn = isImportedPgn,
+                    timeIncrementSeconds = timeIncrementSeconds
                 )
             )
         }

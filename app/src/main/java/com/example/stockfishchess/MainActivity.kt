@@ -136,6 +136,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val hapticsEnabled by settingsManager.hapticsEnabledFlow.collectAsState(initial = true)
             val showCpuUsage by settingsManager.showCpuUsageFlow.collectAsState(initial = true)
+            val preMoveEnabled by settingsManager.preMoveEnabledFlow.collectAsState(initial = true)
             val themeMode by settingsManager.themeModeFlow.collectAsState(initial = ThemeMode.SYSTEM)
             val boardStyle by settingsManager.boardStyleFlow.collectAsState(initial = com.example.stockfishchess.utils.BoardStyle.GREEN)
             val savedGames by savedGamesRepository.savedGames.collectAsState()
@@ -182,6 +183,7 @@ class MainActivity : ComponentActivity() {
                 var searchToken by rememberSaveable { mutableIntStateOf(0) }
 
                 var nearbyTimeMinutes by rememberSaveable { mutableIntStateOf(10) }
+                var nearbyTimeIncrementSeconds by rememberSaveable { mutableIntStateOf(0) }
                 var nearbyHostColor by rememberSaveable { mutableStateOf(HostColorChoice.WHITE) }
                 var nearbyAllowHints by rememberSaveable { mutableStateOf(false) }
                 val savedNearbyDisplayName by settingsManager.nearbyDisplayNameFlow.collectAsState(initial = null)
@@ -203,9 +205,11 @@ class MainActivity : ComponentActivity() {
                 }
 
                 val latestNearbyTimeMinutes by rememberUpdatedState(nearbyTimeMinutes)
+                val latestNearbyTimeIncrementSeconds by rememberUpdatedState(nearbyTimeIncrementSeconds)
                 val latestNearbyHostColor by rememberUpdatedState(nearbyHostColor)
                 val latestNearbyAllowHints by rememberUpdatedState(nearbyAllowHints)
                 val latestNearbyPlayerName by rememberUpdatedState(nearbyPlayerName)
+                val latestPreMoveEnabled by rememberUpdatedState(preMoveEnabled)
 
                 fun playMoveFeedback() {
                     if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -255,28 +259,31 @@ class MainActivity : ComponentActivity() {
                     if (currentBoard.sideToMove != gameViewModel.playerSide.value &&
                         gameViewModel.currentViewIndex.value == gameViewModel.moveHistory.value.size
                     ) {
+                        stockfishEngine.stop()
+                        isEngineThinking = true
                         val tokenAtLaunch = searchToken
                         scope.launch {
-                            isEngineThinking = true
+                            var shouldChainNextEngineMove = false
                             try {
                                 val started = stockfishEngine.start()
                                 if (started) {
+                                    val isUnlimitedGame = gameViewModel.timerManager.isUnlimited.value
                                     val startCalcTime = System.currentTimeMillis()
                                     val bestMoveStr = stockfishEngine.getBestMove(
                                         fen = currentBoard.fen,
                                         elo = gameViewModel.engineElo.value,
                                         whiteTimeMs = gameViewModel.timerManager.whiteTimeMs.value,
                                         blackTimeMs = gameViewModel.timerManager.blackTimeMs.value,
-                                        isUnlimited = gameViewModel.timerManager.isUnlimited.value,
-                                        maxThinkTimeMs = gameViewModel.engineMaxThinkTimeMs.value
+                                        isUnlimited = isUnlimitedGame,
+                                        maxThinkTimeMs = if (isUnlimitedGame) gameViewModel.engineMaxThinkTimeMs.value else null
                                     )
-                                    val elapsed = System.currentTimeMillis() - startCalcTime
-                                    val targetDelay = (1..3).random() * 1000L
-                                    
-                                    // Ensure the move always takes at least targetDelay.
-                                    // If calculation took longer, we don't delay, so the time can go above but never below.
-                                    if (elapsed < targetDelay) {
-                                        kotlinx.coroutines.delay(targetDelay - elapsed)
+                                    // Keep the natural 1-3s floor only in Unlimited mode; let Bullet/Blitz/Rapid move immediately.
+                                    if (isUnlimitedGame) {
+                                        val elapsed = System.currentTimeMillis() - startCalcTime
+                                        val targetDelay = (1..3).random() * 1000L
+                                        if (elapsed < targetDelay) {
+                                            kotlinx.coroutines.delay(targetDelay - elapsed)
+                                        }
                                     }
 
                                     if (bestMoveStr != null &&
@@ -286,6 +293,19 @@ class MainActivity : ComponentActivity() {
                                         val move = NearbyProtocol.parseUciMove(bestMoveStr, currentBoard.sideToMove)
                                         if (move != null && gameViewModel.makeMove(move)) {
                                             playBoardMoveHaptic()
+                                            if (latestPreMoveEnabled && gameViewModel.queuedPreMove.value != null) {
+                                                kotlinx.coroutines.delay(120L)
+                                                if (tokenAtLaunch == searchToken &&
+                                                    navController.currentDestination?.route == "game" &&
+                                                    !gameViewModel.isGameOver.value
+                                                ) {
+                                                    val preMoved = gameViewModel.tryExecuteQueuedPreMove()
+                                                    if (preMoved != null) {
+                                                        playBoardMoveHaptic()
+                                                        shouldChainNextEngineMove = true
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -293,6 +313,9 @@ class MainActivity : ComponentActivity() {
                                 if (tokenAtLaunch == searchToken) {
                                     isEngineThinking = false
                                 }
+                            }
+                            if (shouldChainNextEngineMove && tokenAtLaunch == searchToken) {
+                                triggerEngineMoveIfNeeded()
                             }
                         }
                     }
@@ -307,6 +330,7 @@ class MainActivity : ComponentActivity() {
                                     val guestSide = if (hostSide == Side.WHITE) Side.BLACK else Side.WHITE
                                     val hostName = latestNearbyPlayerName.trim().ifBlank { Build.MODEL.ifBlank { "Host" } }
                                     val timeMinutes = latestNearbyTimeMinutes
+                                    val timeIncrementSeconds = latestNearbyTimeIncrementSeconds
                                     val allowHints = latestNearbyAllowHints
 
                                     nearbyConnectionManager.sendMessage(
@@ -314,12 +338,14 @@ class MainActivity : ComponentActivity() {
                                             timeMinutes = timeMinutes,
                                             guestColor = guestSide,
                                             hostName = hostName,
-                                            allowHints = allowHints
+                                            allowHints = allowHints,
+                                            timeIncrementSeconds = timeIncrementSeconds
                                         )
                                     )
                                     gameViewModel.startGame(
                                         mode = GameMode.NEARBY_TWO_PLAYER,
                                         timeMinutes = timeMinutes,
+                                        timeIncrementSeconds = timeIncrementSeconds,
                                         playerColor = hostSide,
                                         allowHints = allowHints,
                                         localPlayerName = hostName,
@@ -363,6 +389,7 @@ class MainActivity : ComponentActivity() {
                                 gameViewModel.startGame(
                                     mode = GameMode.NEARBY_TWO_PLAYER,
                                     timeMinutes = message.timeMinutes,
+                                    timeIncrementSeconds = message.timeIncrementSeconds,
                                     playerColor = message.guestColor,
                                     allowHints = message.allowHints,
                                     localPlayerName = localName,
@@ -382,6 +409,31 @@ class MainActivity : ComponentActivity() {
                                     )
                                 ) {
                                     playBoardMoveHaptic()
+                                    if (latestPreMoveEnabled &&
+                                        gameViewModel.queuedPreMove.value != null &&
+                                        !gameViewModel.isGameOver.value
+                                    ) {
+                                        scope.launch {
+                                            kotlinx.coroutines.delay(120L)
+                                            if (navController.currentDestination?.route == "game" &&
+                                                !gameViewModel.isGameOver.value
+                                            ) {
+                                                val preMoved = gameViewModel.tryExecuteQueuedPreMove()
+                                                if (preMoved != null) {
+                                                    playBoardMoveHaptic()
+                                                    val history = gameViewModel.moveHistory.value
+                                                    nearbyConnectionManager.sendMessage(
+                                                        NearbyMessage.MoveMade(
+                                                            uci = NearbyProtocol.toUci(preMoved),
+                                                            moveNumber = history.size,
+                                                            whiteTimeMs = gameViewModel.timerManager.whiteTimeMs.value,
+                                                            blackTimeMs = gameViewModel.timerManager.blackTimeMs.value
+                                                        )
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
@@ -437,6 +489,7 @@ class MainActivity : ComponentActivity() {
                                     gameViewModel.startNearbyRematch(
                                         newPlayerColor = message.guestColor,
                                         timeMinutes = message.timeMinutes,
+                                        timeIncrementSeconds = message.timeIncrementSeconds,
                                         allowHints = message.allowHints
                                     )
                                     playMoveFeedback()
@@ -577,7 +630,11 @@ class MainActivity : ComponentActivity() {
                                 NearbyLobbyScreen(
                                     connectionManager = nearbyConnectionManager,
                                     selectedTimeMinutes = nearbyTimeMinutes,
-                                    onTimeMinutesChange = { nearbyTimeMinutes = it },
+                                    selectedTimeIncrementSeconds = nearbyTimeIncrementSeconds,
+                                    onTimeControlChange = { minutes, incrementSeconds ->
+                                        nearbyTimeMinutes = minutes
+                                        nearbyTimeIncrementSeconds = incrementSeconds
+                                    },
                                     selectedHostColor = nearbyHostColor,
                                     onHostColorChange = { nearbyHostColor = it },
                                     allowHints = nearbyAllowHints,
@@ -603,12 +660,13 @@ class MainActivity : ComponentActivity() {
                                     is1PMode = is1PMode,
                                     onFeedback = { playMoveFeedback() },
                                     onBack = { navController.popBackStack() },
-                                    onStartGame = { timeMinutes, playerColor, elo, pieceOrientation, allowHints, maxThinkTimeSeconds ->
+                                    onStartGame = { timeMinutes, timeIncrementSeconds, playerColor, elo, pieceOrientation, allowHints, maxThinkTimeSeconds ->
                                         playMoveFeedback()
                                         val mode = if (is1PMode) GameMode.ONE_PLAYER else GameMode.TWO_PLAYER
                                         gameViewModel.startGame(
                                             mode = mode,
                                             timeMinutes = timeMinutes,
+                                            timeIncrementSeconds = timeIncrementSeconds,
                                             playerColor = playerColor,
                                             elo = elo,
                                             pieceOrientation = pieceOrientation,
@@ -644,19 +702,39 @@ class MainActivity : ComponentActivity() {
 
                             composable("game") {
                                 val isReplayMode by gameViewModel.isReplayMode.collectAsState()
+                                val isPlayPositionSession by gameViewModel.isPlayPositionSession.collectAsState()
+                                val isGameOverState by gameViewModel.isGameOver.collectAsState()
+                                val isAnalysisActive = isReplayMode || isPlayPositionSession
+
+                                LaunchedEffect(isGameOverState) {
+                                    if (isGameOverState && isEngineThinking) {
+                                        searchToken++
+                                        stockfishEngine.stop()
+                                        isEngineThinking = false
+                                    }
+                                }
                                 val displayedBoardFen by gameViewModel.displayedBoardFen.collectAsState()
                                 val currentViewIndex by gameViewModel.currentViewIndex.collectAsState()
                                 val moveHistory by gameViewModel.moveHistory.collectAsState()
                                 val latestViewIndex by rememberUpdatedState(currentViewIndex)
+                                val latestEngineThinking by rememberUpdatedState(isEngineThinking)
 
                                 var evalCache by remember { mutableStateOf<Map<String, EngineEvaluation>>(emptyMap()) }
                                 var moveClassifications by remember { mutableStateOf<Map<Int, MoveClassification>>(emptyMap()) }
                                 var isEvaluatingReplay by remember { mutableStateOf(false) }
 
-                                val replayEvaluation = if (isReplayMode) evalCache[displayedBoardFen] else null
+                                val replayEvaluation = if (isAnalysisActive) {
+                                    evalCache[displayedBoardFen] ?: if (isPlayPositionSession && currentViewIndex > 0) {
+                                        evalCache[gameViewModel.getAllFens().getOrNull(currentViewIndex - 1)]
+                                    } else {
+                                        null
+                                    }
+                                } else {
+                                    null
+                                }
 
-                                LaunchedEffect(isReplayMode, moveHistory) {
-                                    if (!isReplayMode) {
+                                LaunchedEffect(isAnalysisActive, moveHistory, isEngineThinking) {
+                                    if (!isAnalysisActive) {
                                         moveClassifications = emptyMap()
                                         isEvaluatingReplay = false
                                         return@LaunchedEffect
@@ -745,6 +823,11 @@ class MainActivity : ComponentActivity() {
                                     moveClassifications = localClassifications.toMap()
 
                                     // 2. Priority-driven Stockfish analysis loop (viewed position first, then full game)
+                                    // Pause background evaluation while Stockfish is actively calculating a live move or hint.
+                                    if (isEngineThinking) {
+                                        isEvaluatingReplay = false
+                                        return@LaunchedEffect
+                                    }
                                     isEvaluatingReplay = true
                                     try {
                                         while (true) {
@@ -752,6 +835,7 @@ class MainActivity : ComponentActivity() {
                                             val priorityIndices = buildList {
                                                 add(viewIdx)
                                                 if (viewIdx > 0) add(viewIdx - 1)
+                                                if (viewIdx > 1) add(viewIdx - 2)
                                                 if (viewIdx < fens.lastIndex) add(viewIdx + 1)
                                                 for (i in 0..fens.lastIndex) add(i)
                                             }
@@ -774,7 +858,11 @@ class MainActivity : ComponentActivity() {
                                             }
                                         }
                                     } catch (e: kotlinx.coroutines.CancellationException) {
-                                        stockfishEngine.stop()
+                                        if (!latestEngineThinking &&
+                                            (gameViewModel.isReplayMode.value || gameViewModel.isPlayPositionSession.value)
+                                        ) {
+                                            stockfishEngine.stop()
+                                        }
                                         throw e
                                     } finally {
                                         isEvaluatingReplay = false
@@ -788,10 +876,12 @@ class MainActivity : ComponentActivity() {
                                     isEvaluatingReplay = isEvaluatingReplay && replayEvaluation == null,
                                     moveClassifications = moveClassifications,
                                     showCpuUsage = showCpuUsage,
+                                    preMoveEnabled = preMoveEnabled,
                                     boardStyle = boardStyle,
                                     onBackToMenu = {
                                         playMoveFeedback()
                                         val wasReplay = gameViewModel.isReplayMode.value
+                                        val wasPlayPosition = gameViewModel.isPlayPositionSession.value
                                         searchToken++
                                         stockfishEngine.stop()
                                         gameViewModel.timerManager.stop()
@@ -799,16 +889,41 @@ class MainActivity : ComponentActivity() {
                                             nearbyConnectionManager.disconnect(notifyPeer = true)
                                         }
                                         isEngineThinking = false
-                                        if (wasReplay) {
-                                            navController.popBackStack()
-                                        } else {
-                                            navController.popBackStack("main_menu", false)
+                                        when {
+                                            wasPlayPosition && gameViewModel.returnToReplayViewer() -> {
+                                                // Returned seamlessly to the Analysis Viewer for this game
+                                            }
+                                            wasReplay -> {
+                                                navController.popBackStack()
+                                            }
+                                            else -> {
+                                                navController.popBackStack("main_menu", false)
+                                            }
                                         }
                                     },
                                     onResumeFromReplay = {
                                         playMoveFeedback()
+                                        searchToken++
+                                        stockfishEngine.stop()
+                                        isEngineThinking = false
                                         if (gameViewModel.resumeFromReplay()) {
                                             if (gameViewModel.gameMode.value == GameMode.ONE_PLAYER) {
+                                                triggerEngineMoveIfNeeded()
+                                            }
+                                        }
+                                    },
+                                    onPlayPositionFromReplay = { selectedMode, selectedColor, selectedElo ->
+                                        playMoveFeedback()
+                                        searchToken++
+                                        stockfishEngine.stop()
+                                        isEngineThinking = false
+                                        if (gameViewModel.playFromCurrentReplayPosition(
+                                                mode = selectedMode,
+                                                playerColor = selectedColor,
+                                                elo = selectedElo
+                                            )
+                                        ) {
+                                            if (selectedMode == GameMode.ONE_PLAYER) {
                                                 triggerEngineMoveIfNeeded()
                                             }
                                         }
@@ -868,16 +983,39 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onResignConfirmed = {
                                         playMoveFeedback()
-                                        if (gameViewModel.gameMode.value == GameMode.NEARBY_TWO_PLAYER) {
-                                            nearbyConnectionManager.sendMessage(NearbyMessage.Resign)
-                                            gameViewModel.resignNearbyGame()
-                                        } else {
+                                        if (gameViewModel.isPlayPositionSession.value) {
                                             searchToken++
                                             stockfishEngine.stop()
+                                            gameViewModel.timerManager.stop()
+                                            gameViewModel.clearPreMove()
                                             isEngineThinking = false
-                                            gameViewModel.resetGame()
-                                            triggerEngineMoveIfNeeded()
+                                            if (!gameViewModel.returnToReplayViewer()) {
+                                                navController.popBackStack()
+                                            }
+                                        } else when (gameViewModel.gameMode.value) {
+                                            GameMode.NEARBY_TWO_PLAYER -> {
+                                                nearbyConnectionManager.sendMessage(NearbyMessage.Resign)
+                                                gameViewModel.resignNearbyGame()
+                                            }
+                                            GameMode.ONE_PLAYER -> {
+                                                searchToken++
+                                                stockfishEngine.stop()
+                                                gameViewModel.timerManager.stop()
+                                                gameViewModel.clearPreMove()
+                                                isEngineThinking = false
+                                                navController.popBackStack()
+                                            }
+                                            GameMode.TWO_PLAYER -> {
+                                                searchToken++
+                                                stockfishEngine.stop()
+                                                isEngineThinking = false
+                                                gameViewModel.resignPassAndPlayGame()
+                                            }
                                         }
+                                    },
+                                    onResumePassAndPlay = {
+                                        playMoveFeedback()
+                                        gameViewModel.resumePassAndPlayGame()
                                     },
                                     onNewGame = {
                                         playMoveFeedback()
@@ -886,6 +1024,15 @@ class MainActivity : ComponentActivity() {
                                         isEngineThinking = false
                                         gameViewModel.resetGame()
                                         triggerEngineMoveIfNeeded()
+                                    },
+                                    onSwapSidesAndMove = {
+                                        playMoveFeedback()
+                                        searchToken++
+                                        stockfishEngine.stop()
+                                        isEngineThinking = false
+                                        if (gameViewModel.swapSidesWithEngine() != null) {
+                                            triggerEngineMoveIfNeeded()
+                                        }
                                     },
                                     onSaveGame = { title ->
                                         playMoveFeedback()
@@ -929,17 +1076,20 @@ class MainActivity : ComponentActivity() {
                                         val myNewColor = if (gameViewModel.playerSide.value == Side.WHITE) Side.BLACK else Side.WHITE
                                         val opponentNewColor = if (myNewColor == Side.WHITE) Side.BLACK else Side.WHITE
                                         val timeMinutes = gameViewModel.getLastTimeMinutes()
+                                        val timeIncrementSeconds = gameViewModel.getLastTimeIncrementSeconds()
                                         val allowHints = gameViewModel.allowHints.value
                                         nearbyConnectionManager.sendMessage(
                                             NearbyMessage.AcceptRematch(
                                                 guestColor = opponentNewColor,
                                                 timeMinutes = timeMinutes,
-                                                allowHints = allowHints
+                                                allowHints = allowHints,
+                                                timeIncrementSeconds = timeIncrementSeconds
                                             )
                                         )
                                         gameViewModel.startNearbyRematch(
                                             newPlayerColor = myNewColor,
                                             timeMinutes = timeMinutes,
+                                            timeIncrementSeconds = timeIncrementSeconds,
                                             allowHints = allowHints
                                         )
                                     },
@@ -950,8 +1100,9 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onHintRequested = {
                                         playMoveFeedback()
+                                        stockfishEngine.stop()
+                                        isEngineThinking = true
                                         scope.launch {
-                                            isEngineThinking = true
                                             val started = stockfishEngine.start()
                                             if (started) {
                                                 val bestMoveStr = stockfishEngine.getBestMove(
@@ -977,14 +1128,16 @@ class MainActivity : ComponentActivity() {
                                 SettingsScreen(
                                     hapticsEnabled = hapticsEnabled,
                                     showCpuUsage = showCpuUsage,
+                                    preMoveEnabled = preMoveEnabled,
                                     themeMode = themeMode,
                                     boardStyle = boardStyle,
-                                    onSaveSettings = { newHaptics, newCpu, newTheme, newBoard ->
+                                    onSaveSettings = { newHaptics, newCpu, newPreMove, newTheme, newBoard ->
                                         playMoveFeedback()
                                         scope.launch {
                                             settingsManager.updateAll(
                                                 hapticsEnabled = newHaptics,
                                                 showCpuUsage = newCpu,
+                                                preMoveEnabled = newPreMove,
                                                 themeMode = newTheme,
                                                 boardStyle = newBoard
                                             )

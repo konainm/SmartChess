@@ -66,6 +66,7 @@ import com.example.stockfishchess.nearby.NearbyConnectionManager
 import com.example.stockfishchess.nearby.NearbyConnectionState
 import com.example.stockfishchess.nearby.NearbyPermissions
 import com.example.stockfishchess.ui.components.AppBackButtonRow
+import com.example.stockfishchess.ui.components.TimeControlSelector
 import com.example.stockfishchess.ui.theme.LocalAppColors
 import com.github.bhlangonijr.chesslib.Side
 
@@ -89,7 +90,8 @@ private enum class LobbyRole {
 fun NearbyLobbyScreen(
     connectionManager: NearbyConnectionManager,
     selectedTimeMinutes: Int,
-    onTimeMinutesChange: (Int) -> Unit,
+    selectedTimeIncrementSeconds: Int,
+    onTimeControlChange: (minutes: Int, incrementSeconds: Int) -> Unit,
     selectedHostColor: HostColorChoice,
     onHostColorChange: (HostColorChoice) -> Unit,
     allowHints: Boolean,
@@ -375,8 +377,9 @@ fun NearbyLobbyScreen(
             if (selectedRole == LobbyRole.HOST) {
                 HostConfigSection(
                     selectedTimeMinutes = selectedTimeMinutes,
-                    onTimeMinutesChange = {
-                        onTimeMinutesChange(it)
+                    selectedTimeIncrementSeconds = selectedTimeIncrementSeconds,
+                    onTimeControlChange = { minutes, incrementSeconds ->
+                        onTimeControlChange(minutes, incrementSeconds)
                         onFeedback()
                     },
                     selectedHostColor = selectedHostColor,
@@ -703,7 +706,8 @@ fun NearbyLobbyScreen(
 @Composable
 private fun HostConfigSection(
     selectedTimeMinutes: Int,
-    onTimeMinutesChange: (Int) -> Unit,
+    selectedTimeIncrementSeconds: Int,
+    onTimeControlChange: (minutes: Int, incrementSeconds: Int) -> Unit,
     selectedHostColor: HostColorChoice,
     onHostColorChange: (HostColorChoice) -> Unit,
     allowHints: Boolean,
@@ -727,39 +731,12 @@ private fun HostConfigSection(
                 color = colors.textPrimary
             )
             Spacer(modifier = Modifier.height(14.dp))
-            val timeOptions = listOf(5 to "5 Min", 10 to "10 Min", 15 to "15 Min", 0 to "Unlimited")
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                timeOptions.forEach { (minutes, label) ->
-                    val isSelected = selectedTimeMinutes == minutes
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(enabled = enabled) { onTimeMinutesChange(minutes) },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isSelected) colors.chipSelectedBg else colors.chipUnselectedBg,
-                        border = BorderStroke(
-                            width = if (isSelected) 1.5.dp else 1.dp,
-                            color = if (isSelected) colors.chipSelectedBorder else colors.chipUnselectedBorder
-                        )
-                    ) {
-                        Box(
-                            modifier = Modifier.padding(vertical = 12.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isSelected) Color.White else colors.textBody
-                            )
-                        }
-                    }
-                }
-            }
+            TimeControlSelector(
+                selectedMinutes = selectedTimeMinutes,
+                selectedIncrementSeconds = selectedTimeIncrementSeconds,
+                onSelect = onTimeControlChange,
+                enabled = enabled
+            )
         }
     }
 

@@ -60,8 +60,26 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val BoardFenSaver = Saver<Board, String>(
-    save = { it.fen },
-    restore = { fen -> Board().apply { loadFromFen(fen) } }
+    save = { board ->
+        Square.entries
+            .filter { it != Square.NONE }
+            .joinToString(",") { sq -> board.getPiece(sq).name }
+    },
+    restore = { saved ->
+        Board().apply {
+            clear()
+            val squares = Square.entries.filter { it != Square.NONE }
+            val names = saved.split(",")
+            if (names.size == squares.size) {
+                for (i in squares.indices) {
+                    val piece = runCatching { Piece.valueOf(names[i]) }.getOrDefault(Piece.NONE)
+                    if (piece != Piece.NONE) {
+                        setPiece(piece, squares[i])
+                    }
+                }
+            }
+        }
+    }
 )
 
 internal fun updateSquarePiece(board: Board, square: Square, newPiece: Piece) {
@@ -109,9 +127,12 @@ internal fun buildCustomSetupFen(board: Board, sideToMove: Side): String {
     return "$placement $activeColor - - 0 $fullMove"
 }
 
-internal fun validateStartPosition(board: Board, sideToMove: Side): String? {
+internal fun validateStartPosition(board: Board, sideToMove: Side): String? =
+    validateStartPositionAll(board, sideToMove).firstOrNull()
+
+internal fun validateStartPositionAll(board: Board, sideToMove: Side): List<String> {
     val candidateFen = buildCustomSetupFen(board, sideToMove)
-    return com.example.stockfishchess.game.FenValidator.validate(candidateFen)
+    return com.example.stockfishchess.game.FenValidator.validatePlayableStartPositionAll(candidateFen)
 }
 
 @Composable
@@ -126,7 +147,7 @@ fun CustomSetupScreen(
     var sideToMove by rememberSaveable { mutableStateOf(Side.WHITE) }
     var isEngineNext by rememberSaveable { mutableStateOf(false) }
     var selectedElo by rememberSaveable { mutableFloatStateOf(3650f) }
-    var setupErrorMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    var setupErrors by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
 
     val whitePieces = listOf(
         Piece.WHITE_PAWN, Piece.WHITE_KNIGHT, Piece.WHITE_BISHOP,
@@ -142,24 +163,12 @@ fun CustomSetupScreen(
         val existingPiece = newBoard.getPiece(square)
         if (existingPiece == selectedPieceToPlace) {
             updateSquarePiece(newBoard, square, Piece.NONE)
-            board = newBoard
-            setupErrorMessage = null
-            onFeedback()
         } else {
-            val candidateBoard = newBoard.clone().also {
-                updateSquarePiece(it, square, Piece.NONE)
-            }
-            val placementError = validateKingPlacement(candidateBoard, selectedPieceToPlace, square)
-            if (placementError != null) {
-                setupErrorMessage = placementError
-                onFeedback()
-            } else {
-                updateSquarePiece(newBoard, square, selectedPieceToPlace)
-                board = newBoard
-                setupErrorMessage = null
-                onFeedback()
-            }
+            updateSquarePiece(newBoard, square, selectedPieceToPlace)
         }
+        board = newBoard
+        setupErrors = emptyList()
+        onFeedback()
     }
 
     val handleSquareLongClick: (Square) -> Unit = { square ->
@@ -167,7 +176,7 @@ fun CustomSetupScreen(
         if (newBoard.getPiece(square) != Piece.NONE) {
             updateSquarePiece(newBoard, square, Piece.NONE)
             board = newBoard
-            setupErrorMessage = null
+            setupErrors = emptyList()
             onFeedback()
         }
     }
@@ -257,7 +266,7 @@ fun CustomSetupScreen(
                         },
                         onClearBoard = {
                             board = Board().apply { clear() }
-                            setupErrorMessage = null
+                            setupErrors = emptyList()
                             onFeedback()
                         },
                         onEloChange = { raw ->
@@ -268,9 +277,9 @@ fun CustomSetupScreen(
                             }
                         },
                         onStartClick = {
-                            val startError = validateStartPosition(board, sideToMove)
-                            if (startError != null) {
-                                setupErrorMessage = startError
+                            val errors = validateStartPositionAll(board, sideToMove)
+                            if (errors.isNotEmpty()) {
+                                setupErrors = errors
                                 onFeedback()
                             } else {
                                 val finalFen = buildCustomSetupFen(board, sideToMove)
@@ -355,7 +364,7 @@ fun CustomSetupScreen(
                         },
                         onClearBoard = {
                             board = Board().apply { clear() }
-                            setupErrorMessage = null
+                            setupErrors = emptyList()
                             onFeedback()
                         },
                         onEloChange = { raw ->
@@ -366,9 +375,9 @@ fun CustomSetupScreen(
                             }
                         },
                         onStartClick = {
-                            val startError = validateStartPosition(board, sideToMove)
-                            if (startError != null) {
-                                setupErrorMessage = startError
+                            val errors = validateStartPositionAll(board, sideToMove)
+                            if (errors.isNotEmpty()) {
+                                setupErrors = errors
                                 onFeedback()
                             } else {
                                 val finalFen = buildCustomSetupFen(board, sideToMove)
@@ -382,17 +391,53 @@ fun CustomSetupScreen(
         }
     }
 
-    if (setupErrorMessage != null) {
+    if (setupErrors.isNotEmpty()) {
         AlertDialog(
-            onDismissRequest = { setupErrorMessage = null },
+            onDismissRequest = { setupErrors = emptyList() },
             containerColor = colors.dialogBg,
             titleContentColor = colors.textPrimary,
             textContentColor = colors.textBody,
             title = { Text("Invalid Board Setup", fontWeight = FontWeight.Bold) },
-            text = { Text(setupErrorMessage!!) },
+            text = {
+                if (setupErrors.size == 1) {
+                    Text(setupErrors.first())
+                } else {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Please fix the following issues before starting:",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.textPrimary
+                        )
+                        setupErrors.forEach { issue ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Text(
+                                    text = "•",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.accent,
+                                    modifier = Modifier.padding(end = 8.dp)
+                                )
+                                Text(
+                                    text = issue,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.textBody,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+            },
             confirmButton = {
                 ElevatedButton(
-                    onClick = { setupErrorMessage = null },
+                    onClick = { setupErrors = emptyList() },
                     colors = ButtonDefaults.elevatedButtonColors(
                         containerColor = colors.buttonPrimaryBg,
                         contentColor = Color.White

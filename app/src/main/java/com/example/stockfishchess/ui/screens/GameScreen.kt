@@ -13,6 +13,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -49,10 +50,13 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -61,6 +65,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -93,6 +98,7 @@ import com.example.stockfishchess.game.GameViewModel
 import com.example.stockfishchess.game.MaterialTracker
 import com.example.stockfishchess.game.MoveClassification
 import com.example.stockfishchess.game.MoveRecord
+import com.example.stockfishchess.game.PreMoveHelper
 import com.example.stockfishchess.ui.components.AppBackButtonRow
 import com.example.stockfishchess.ui.components.ChessBoard
 import com.example.stockfishchess.ui.components.MoveClassificationBadge
@@ -212,6 +218,37 @@ private val ExportShareMenuIcon: ImageVector by lazy {
     }.build()
 }
 
+private val SwapSidesMenuIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "SwapSidesMenu",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(fill = SolidColor(Color.White)) {
+            // Up arrow (left)
+            moveTo(9f, 3f)
+            lineTo(5f, 7f)
+            horizontalLineTo(8f)
+            verticalLineTo(14f)
+            horizontalLineTo(10f)
+            verticalLineTo(7f)
+            horizontalLineTo(13f)
+            close()
+            // Down arrow (right)
+            moveTo(16f, 17f)
+            verticalLineTo(10f)
+            horizontalLineTo(14f)
+            verticalLineTo(17f)
+            horizontalLineTo(11f)
+            lineTo(15f, 21f)
+            lineTo(19f, 17f)
+            close()
+        }
+    }.build()
+}
+
 @Composable
 fun GameScreen(
     viewModel: GameViewModel,
@@ -220,14 +257,18 @@ fun GameScreen(
     isEvaluatingReplay: Boolean = false,
     moveClassifications: Map<Int, MoveClassification> = emptyMap(),
     showCpuUsage: Boolean = true,
+    preMoveEnabled: Boolean = true,
     boardStyle: com.example.stockfishchess.utils.BoardStyle = com.example.stockfishchess.utils.BoardStyle.GREEN,
     onBackToMenu: () -> Unit,
     onMoveMade: () -> Unit,
     onNavigationOrUndo: () -> Unit = {},
     onResignConfirmed: () -> Unit = {},
+    onResumePassAndPlay: () -> Unit = {},
     onNewGame: () -> Unit = {},
     onResumeFromReplay: () -> Unit = {},
+    onPlayPositionFromReplay: (mode: GameMode, playerColor: Side, elo: Int) -> Unit = { _, _, _ -> },
     onShowReplayBestMove: () -> Unit = {},
+    onSwapSidesAndMove: () -> Unit = {},
     onSaveGame: (title: String) -> Unit = {},
     onExportPgn: () -> Unit = {},
     onHintRequested: () -> Unit = {},
@@ -240,6 +281,7 @@ fun GameScreen(
 ) {
     val colors = LocalAppColors.current
     val isGameOver by viewModel.isGameOver.collectAsState()
+    val isPassAndPlayResigned by viewModel.isPassAndPlayResigned.collectAsState()
     val gameOverMessage by viewModel.gameOverMessage.collectAsState()
     val gameMode by viewModel.gameMode.collectAsState()
     val playerSide by viewModel.playerSide.collectAsState()
@@ -251,6 +293,7 @@ fun GameScreen(
     val currentViewIndex by viewModel.currentViewIndex.collectAsState()
     val pieceOrientationIn2P by viewModel.pieceOrientationIn2P.collectAsState()
     val hintMove by viewModel.hintMove.collectAsState()
+    val queuedPreMove by viewModel.queuedPreMove.collectAsState()
     val allowHints by viewModel.allowHints.collectAsState()
 
     val localPlayerName by viewModel.localPlayerName.collectAsState()
@@ -262,6 +305,8 @@ fun GameScreen(
     val rematchRequested by viewModel.rematchRequested.collectAsState()
     val nearbyNotice by viewModel.nearbyNotice.collectAsState()
     val isReplayMode by viewModel.isReplayMode.collectAsState()
+    val isPlayPositionSession by viewModel.isPlayPositionSession.collectAsState()
+    val showLiveAnalysis = isReplayMode || isPlayPositionSession
     val canResumeFromReplay by viewModel.canResumeFromReplay.collectAsState()
     val replayWhiteLabel by viewModel.replayWhiteLabel.collectAsState()
     val replayBlackLabel by viewModel.replayBlackLabel.collectAsState()
@@ -274,21 +319,41 @@ fun GameScreen(
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showSaveDialog by rememberSaveable { mutableStateOf(false) }
     var saveTitleInput by rememberSaveable { mutableStateOf("") }
+    var showPlayPositionDialog by rememberSaveable { mutableStateOf(false) }
+    var playPositionMode by rememberSaveable { mutableStateOf(GameMode.ONE_PLAYER) }
+    var playPositionColor by rememberSaveable { mutableStateOf(Side.WHITE) }
+    var playPositionElo by rememberSaveable { mutableFloatStateOf(3650f) }
     val coroutineScope = rememberCoroutineScope()
 
-    val defaultFlipped = (gameMode == GameMode.ONE_PLAYER || isNearbyMode) && playerSide == Side.BLACK
-    var isFlipped by rememberSaveable(defaultFlipped) { mutableStateOf(defaultFlipped) }
+    // Only initialize board orientation on entering the screen/mode—do NOT auto-flip on Swap Sides
+    val initialFlipped = (gameMode == GameMode.ONE_PLAYER || isNearbyMode) && playerSide == Side.BLACK
+    var isFlipped by rememberSaveable(gameMode, isReplayMode) { mutableStateOf(initialFlipped) }
 
     val isCheckmate = isGameOver && gameOverMessage.startsWith("Checkmate")
     val isStalemate = isGameOver && gameOverMessage.startsWith("Stalemate")
+    val isTimeout = isGameOver && gameOverMessage.startsWith("Time Out", ignoreCase = true)
     val isOpponentResignedWin = isNearbyMode && isGameOver && gameOverMessage.contains("resigned. You win!")
-    val shouldCelebrateWin = (isCheckmate || isOpponentResignedWin) && !isReplayMode
+    val localPlayerWonCheckmate = isCheckmate && when (gameMode) {
+        GameMode.TWO_PLAYER -> true
+        GameMode.ONE_PLAYER, GameMode.NEARBY_TWO_PLAYER -> {
+            val expectedWinner = if (playerSide == Side.WHITE) "White" else "Black"
+            gameOverMessage.contains("$expectedWinner wins", ignoreCase = true)
+        }
+    }
+    val shouldCelebrateWin = (localPlayerWonCheckmate || isOpponentResignedWin) && !isReplayMode
+    val shouldShowEndSnackbar = (isCheckmate || isTimeout || isOpponentResignedWin) && !isReplayMode
     val snackbarHostState = remember { SnackbarHostState() }
 
-    LaunchedEffect(shouldCelebrateWin, gameOverMessage) {
-        if (shouldCelebrateWin) {
+    LaunchedEffect(isTimeout, isReplayMode) {
+        if (isTimeout && !isReplayMode) {
+            onNavigationOrUndo()
+        }
+    }
+
+    LaunchedEffect(shouldShowEndSnackbar, shouldCelebrateWin, gameOverMessage) {
+        if (shouldShowEndSnackbar) {
             snackbarHostState.showSnackbar(
-                message = "🎉 $gameOverMessage",
+                message = if (shouldCelebrateWin) "🎉 $gameOverMessage" else gameOverMessage,
                 duration = SnackbarDuration.Long
             )
         } else if (nearbyNotice == null) {
@@ -309,15 +374,28 @@ fun GameScreen(
 
     val handleBackClick: () -> Unit = {
         onNavigationOrUndo()
-        if (isGameOver || isReplayMode) {
+        if (isGameOver || isReplayMode || isPlayPositionSession) {
             onBackToMenu()
         } else {
             showExitConfirmationDialog = true
         }
     }
 
+    val handleSwapSides: () -> Unit = {
+        showOverflowMenu = false
+        selectedSquare = null
+        val newSideName = if (playerSide == Side.WHITE) "Black" else "White"
+        onSwapSidesAndMove()
+        coroutineScope.launch {
+            snackbarHostState.showSnackbar(
+                message = "Swapped Sides: You play as $newSideName now.",
+                duration = SnackbarDuration.Short
+            )
+        }
+    }
+
     BackHandler(enabled = true) {
-        if (isGameOver || isReplayMode) {
+        if (isGameOver || isReplayMode || isPlayPositionSession) {
             onBackToMenu()
         } else {
             showExitConfirmationDialog = true
@@ -330,22 +408,35 @@ fun GameScreen(
     } else {
         "Engine (${formatStrengthLabel(engineElo)})"
     }
+    val hasImportedPlayPositionLabels = isPlayPositionSession &&
+        replayWhiteLabel != null &&
+        replayBlackLabel != null
     val blackLabel = when {
-        isReplayMode && replayBlackLabel != null -> replayBlackLabel!!
+        (isReplayMode || hasImportedPlayPositionLabels) && replayBlackLabel != null -> replayBlackLabel!!
         gameMode == GameMode.ONE_PLAYER && playerSide == Side.WHITE -> engineTitle
         isNearbyMode && playerSide == Side.BLACK -> "$localPlayerName (Black)"
         isNearbyMode -> "$opponentName (Black)"
         else -> "Black"
     }
     val whiteLabel = when {
-        isReplayMode && replayWhiteLabel != null -> replayWhiteLabel!!
+        (isReplayMode || hasImportedPlayPositionLabels) && replayWhiteLabel != null -> replayWhiteLabel!!
         gameMode == GameMode.ONE_PLAYER && playerSide == Side.BLACK -> engineTitle
         isNearbyMode && playerSide == Side.WHITE -> "$localPlayerName (White)"
         isNearbyMode -> "$opponentName (White)"
         else -> "White"
     }
+    val blackRoleSuffix = if (hasImportedPlayPositionLabels) {
+        if (gameMode == GameMode.ONE_PLAYER && playerSide == Side.WHITE) "Engine (Black)" else "Player (Black)"
+    } else {
+        null
+    }
+    val whiteRoleSuffix = if (hasImportedPlayPositionLabels) {
+        if (gameMode == GameMode.ONE_PLAYER && playerSide == Side.BLACK) "Engine (White)" else "Player (White)"
+    } else {
+        null
+    }
     val isPlayersTurn = when {
-        isReplayMode -> false
+        isReplayMode || isGameOver -> false
         gameMode == GameMode.ONE_PLAYER -> displayedBoard.sideToMove == playerSide
         gameMode == GameMode.NEARBY_TWO_PLAYER -> displayedBoard.sideToMove == playerSide &&
             currentViewIndex == moveHistory.size &&
@@ -360,12 +451,14 @@ fun GameScreen(
 
     val topTimeFlow = if (isFlipped) viewModel.timerManager.whiteTimeMs else viewModel.timerManager.blackTimeMs
     val topLabel = if (isFlipped) whiteLabel else blackLabel
+    val topRoleSuffix = if (isFlipped) whiteRoleSuffix else blackRoleSuffix
     val topActive = !isGameOver && displayedBoard.sideToMove == (if (isFlipped) Side.WHITE else Side.BLACK)
     val topCapturedPieces = if (isFlipped) materialState.capturedByWhite else materialState.capturedByBlack
     val topMaterialAdvantage = if (isFlipped) materialState.whiteAdvantage else materialState.blackAdvantage
 
     val bottomTimeFlow = if (isFlipped) viewModel.timerManager.blackTimeMs else viewModel.timerManager.whiteTimeMs
     val bottomLabel = if (isFlipped) blackLabel else whiteLabel
+    val bottomRoleSuffix = if (isFlipped) blackRoleSuffix else whiteRoleSuffix
     val bottomActive = !isGameOver && displayedBoard.sideToMove == (if (isFlipped) Side.BLACK else Side.WHITE)
     val bottomCapturedPieces = if (isFlipped) materialState.capturedByBlack else materialState.capturedByWhite
     val bottomMaterialAdvantage = if (isFlipped) materialState.blackAdvantage else materialState.whiteAdvantage
@@ -382,7 +475,7 @@ fun GameScreen(
         }
     }
 
-    val currentMoveClassification = if (isReplayMode && currentViewIndex > 0) {
+    val currentMoveClassification = if (showLiveAnalysis && currentViewIndex > 0) {
         moveClassifications[currentViewIndex]
     } else {
         null
@@ -421,27 +514,66 @@ fun GameScreen(
         isReplayMode -> "Viewer • Move $currentViewIndex/${moveHistory.size}"
         isCheckmate -> gameOverMessage
         isStalemate -> gameOverMessage
+        isTimeout -> gameOverMessage
+        isPassAndPlayResigned -> gameOverMessage
         isNearbyMode && peerDisconnected -> gameOverMessage.ifBlank { "$opponentName disconnected" }
         isNearbyMode && isGameOver -> gameOverMessage
         isEngineThinking -> "Engine is thinking..."
         isNearbyMode && currentViewIndex < moveHistory.size -> "Viewing move $currentViewIndex/${moveHistory.size} • Tap >| to resume"
         isNearbyMode && displayedBoard.sideToMove == playerSide -> if (isInCheck) "Your turn • Check!" else "Your turn"
         isNearbyMode -> if (isInCheck) "$opponentName's turn • Check!" else "Waiting for $opponentName..."
-        isInCheck && !isGameOver -> "${displayedBoard.sideToMove.name.lowercase().replaceFirstChar { it.uppercase() }} to move • Check!"
-        else -> "${displayedBoard.sideToMove.name.lowercase().replaceFirstChar { it.uppercase() }} to move"
+        isInCheck && !isGameOver -> {
+            val sideName = displayedBoard.sideToMove.name.lowercase().replaceFirstChar { it.uppercase() }
+            if (isPlayPositionSession && currentMoveClassification != null) {
+                "$sideName to move • Check! • ${currentMoveClassification.label}"
+            } else {
+                "$sideName to move • Check!"
+            }
+        }
+        else -> {
+            val sideName = displayedBoard.sideToMove.name.lowercase().replaceFirstChar { it.uppercase() }
+            if (isPlayPositionSession && currentMoveClassification != null) {
+                "$sideName to move • ${currentMoveClassification.label}"
+            } else {
+                "$sideName to move"
+            }
+        }
+    }
+
+    val canPreMoveNow = preMoveEnabled &&
+        !isReplayMode &&
+        !isGameOver &&
+        (gameMode == GameMode.ONE_PLAYER || (gameMode == GameMode.NEARBY_TWO_PLAYER && !peerDisconnected)) &&
+        currentViewIndex == moveHistory.size &&
+        displayedBoard.sideToMove != playerSide
+
+    LaunchedEffect(displayedBoardFen, isPlayersTurn) {
+        selectedSquare = null
+    }
+
+    LaunchedEffect(preMoveEnabled) {
+        if (!preMoveEnabled && queuedPreMove != null) {
+            viewModel.clearPreMove()
+        }
     }
 
     val lastMove = if (currentViewIndex > 0) moveHistory.getOrNull(currentViewIndex - 1) else null
-    val legalTargetSquares = remember(displayedBoard, selectedSquare, isPlayersTurn, isEngineThinking) {
-        if (isPlayersTurn && !isEngineThinking && selectedSquare != null) {
-            viewModel.getLegalTargets(selectedSquare)
-        } else {
-            emptySet()
+    val legalTargetSquares = remember(displayedBoardFen, selectedSquare, isPlayersTurn, isEngineThinking, canPreMoveNow, playerSide) {
+        when {
+            selectedSquare == null -> emptySet()
+            isPlayersTurn && !isEngineThinking -> viewModel.getLegalTargets(selectedSquare)
+            canPreMoveNow -> PreMoveHelper.getPreMoveTargets(displayedBoard, selectedSquare!!, playerSide)
+            else -> emptySet()
         }
     }
 
     val onSquareClick: (Square) -> Unit = { square ->
-        if (isPlayersTurn && !isEngineThinking) {
+        if (queuedPreMove != null) {
+            // Tapping anywhere on the board cancels the currently queued pre-move
+            viewModel.clearPreMove()
+            selectedSquare = null
+            onNavigationOrUndo()
+        } else if (isPlayersTurn && !isEngineThinking) {
             val clickedPiece = displayedBoard.getPiece(square)
             if (selectedSquare == null) {
                 if (clickedPiece.name.startsWith(displayedBoard.sideToMove.name)) {
@@ -466,6 +598,30 @@ fun GameScreen(
                     onMoveMade()
                 }
                 selectedSquare = null
+            }
+        } else if (canPreMoveNow) {
+            val clickedPiece = displayedBoard.getPiece(square)
+            val isOwnPiece = clickedPiece != Piece.NONE && clickedPiece.pieceSide == playerSide
+            if (selectedSquare == null) {
+                if (isOwnPiece) {
+                    selectedSquare = square
+                }
+            } else if (selectedSquare == square) {
+                selectedSquare = null
+            } else {
+                val fromSq = selectedSquare!!
+                val targets = PreMoveHelper.getPreMoveTargets(displayedBoard, fromSq, playerSide)
+                if (square in targets) {
+                    val preMove = PreMoveHelper.buildPreMove(displayedBoard, fromSq, square, playerSide)
+                    if (viewModel.setPreMove(preMove)) {
+                        onNavigationOrUndo()
+                    }
+                    selectedSquare = null
+                } else if (isOwnPiece) {
+                    selectedSquare = square
+                } else {
+                    selectedSquare = null
+                }
             }
         }
     }
@@ -501,6 +657,8 @@ fun GameScreen(
                         selectedSquare = selectedSquare,
                         lastMove = lastMove,
                         hintMove = hintMove,
+                        preMove = if (canPreMoveNow) queuedPreMove else null,
+                        isPreMoveSelection = canPreMoveNow && selectedSquare != null,
                         moveIndex = currentViewIndex,
                         moveClassification = currentMoveClassification,
                         legalTargetSquares = legalTargetSquares,
@@ -531,11 +689,14 @@ fun GameScreen(
                             GameOverflowMenu(
                                 expanded = showOverflowMenu,
                                 showSaveOption = !isReplayMode,
+                                showSwapSidesOption = gameMode == GameMode.ONE_PLAYER && !isReplayMode && !isGameOver,
+                                nextPlayerSideLabel = if (playerSide == Side.WHITE) "Black" else "White",
                                 onExpand = {
                                     onNavigationOrUndo()
                                     showOverflowMenu = true
                                 },
                                 onDismiss = { showOverflowMenu = false },
+                                onSwapSidesClick = handleSwapSides,
                                 onSaveClick = {
                                     showOverflowMenu = false
                                     onNavigationOrUndo()
@@ -554,18 +715,19 @@ fun GameScreen(
                     TimerView(
                         timeFlow = topTimeFlow,
                         label = topLabel,
+                        roleSuffix = topRoleSuffix,
                         isActive = !isReplayMode && topActive,
-                        showTimer = !isReplayMode,
+                        showTimer = !showLiveAnalysis,
                         capturedPieces = topCapturedPieces,
                         materialAdvantage = topMaterialAdvantage
                     )
 
-                    if (gameMode == GameMode.ONE_PLAYER && showCpuUsage && !isReplayMode) {
+                    if (gameMode == GameMode.ONE_PLAYER && showCpuUsage && !showLiveAnalysis) {
                         Spacer(modifier = Modifier.height(6.dp))
                         EngineCpuBar()
                     }
 
-                    if (isReplayMode) {
+                    if (showLiveAnalysis) {
                         Spacer(modifier = Modifier.height(6.dp))
                         EngineEvaluationBar(
                             evaluation = replayEvaluation,
@@ -577,7 +739,7 @@ fun GameScreen(
 
                     TurnStatusText(
                         statusText = statusText,
-                        isCheckmate = isCheckmate || isStalemate || isOpponentResignedWin,
+                        isCheckmate = isCheckmate || isStalemate || isTimeout || isOpponentResignedWin || isPassAndPlayResigned,
                         isInCheck = isInCheck && !isGameOver,
                         isEngineThinking = isEngineThinking
                     )
@@ -587,8 +749,9 @@ fun GameScreen(
                     TimerView(
                         timeFlow = bottomTimeFlow,
                         label = bottomLabel,
+                        roleSuffix = bottomRoleSuffix,
                         isActive = !isReplayMode && bottomActive,
-                        showTimer = !isReplayMode,
+                        showTimer = !showLiveAnalysis,
                         capturedPieces = bottomCapturedPieces,
                         materialAdvantage = bottomMaterialAdvantage
                     )
@@ -600,8 +763,12 @@ fun GameScreen(
                         moveHistorySize = moveHistory.size,
                         isEngineThinking = isEngineThinking,
                         isGameOver = isGameOver,
+                        isPassAndPlayResigned = isPassAndPlayResigned,
+                        isPlayPositionSession = isPlayPositionSession,
                         isReplayMode = isReplayMode,
+                        isEngineMode = gameMode == GameMode.ONE_PLAYER,
                         canResumeFromReplay = canResumeFromReplay,
+                        canPlayPosition = isReplayMode && !isDisplayedPositionTerminal,
                         canShowBestMove = isReplayMode && !isDisplayedPositionTerminal && !isEngineThinking,
                         isBestMoveShown = isReplayMode && hintMove != null,
                         isNearbyMode = isNearbyMode,
@@ -619,6 +786,7 @@ fun GameScreen(
                             viewModel.undoMove()
                             onNavigationOrUndo()
                         },
+                        onSwapSides = handleSwapSides,
                         onOfferDraw = {
                             onOfferDraw()
                         },
@@ -630,9 +798,19 @@ fun GameScreen(
                             selectedSquare = null
                             onNewGame()
                         },
+                        onResumePassAndPlay = {
+                            selectedSquare = null
+                            onResumePassAndPlay()
+                        },
                         onResumeFromReplay = {
                             selectedSquare = null
                             onResumeFromReplay()
+                        },
+                        onPlayPosition = {
+                            onNavigationOrUndo()
+                            playPositionMode = GameMode.ONE_PLAYER
+                            playPositionColor = displayedBoard.sideToMove
+                            showPlayPositionDialog = true
                         },
                         onShowReplayBestMove = {
                             if (hintMove != null) {
@@ -658,7 +836,7 @@ fun GameScreen(
                     MoveHistoryCard(
                         movePairs = movePairs,
                         currentViewIndex = currentViewIndex,
-                        moveClassifications = if (isReplayMode) moveClassifications else emptyMap(),
+                        moveClassifications = if (showLiveAnalysis) moveClassifications else emptyMap(),
                         onMoveClick = { targetIndex ->
                             if (!isEngineThinking) {
                                 selectedSquare = null
@@ -704,11 +882,14 @@ fun GameScreen(
                             GameOverflowMenu(
                                 expanded = showOverflowMenu,
                                 showSaveOption = !isReplayMode,
+                                showSwapSidesOption = gameMode == GameMode.ONE_PLAYER && !isReplayMode && !isGameOver,
+                                nextPlayerSideLabel = if (playerSide == Side.WHITE) "Black" else "White",
                                 onExpand = {
                                     onNavigationOrUndo()
                                     showOverflowMenu = true
                                 },
                                 onDismiss = { showOverflowMenu = false },
+                                onSwapSidesClick = handleSwapSides,
                                 onSaveClick = {
                                     showOverflowMenu = false
                                     onNavigationOrUndo()
@@ -727,18 +908,19 @@ fun GameScreen(
                     TimerView(
                         timeFlow = topTimeFlow,
                         label = topLabel,
+                        roleSuffix = topRoleSuffix,
                         isActive = !isReplayMode && topActive,
-                        showTimer = !isReplayMode,
+                        showTimer = !showLiveAnalysis,
                         capturedPieces = topCapturedPieces,
                         materialAdvantage = topMaterialAdvantage
                     )
 
-                    if (gameMode == GameMode.ONE_PLAYER && showCpuUsage && !isReplayMode) {
+                    if (gameMode == GameMode.ONE_PLAYER && showCpuUsage && !showLiveAnalysis) {
                         Spacer(modifier = Modifier.height(6.dp))
                         EngineCpuBar()
                     }
 
-                    if (isReplayMode) {
+                    if (showLiveAnalysis) {
                         Spacer(modifier = Modifier.height(6.dp))
                         EngineEvaluationBar(
                             evaluation = replayEvaluation,
@@ -750,7 +932,7 @@ fun GameScreen(
 
                     TurnStatusText(
                         statusText = statusText,
-                        isCheckmate = isCheckmate || isStalemate || isOpponentResignedWin,
+                        isCheckmate = isCheckmate || isStalemate || isTimeout || isOpponentResignedWin || isPassAndPlayResigned,
                         isInCheck = isInCheck && !isGameOver,
                         isEngineThinking = isEngineThinking
                     )
@@ -769,6 +951,8 @@ fun GameScreen(
                             selectedSquare = selectedSquare,
                             lastMove = lastMove,
                             hintMove = hintMove,
+                            preMove = if (canPreMoveNow) queuedPreMove else null,
+                            isPreMoveSelection = canPreMoveNow && selectedSquare != null,
                             moveIndex = currentViewIndex,
                             moveClassification = currentMoveClassification,
                             legalTargetSquares = legalTargetSquares,
@@ -785,8 +969,9 @@ fun GameScreen(
                     TimerView(
                         timeFlow = bottomTimeFlow,
                         label = bottomLabel,
+                        roleSuffix = bottomRoleSuffix,
                         isActive = !isReplayMode && bottomActive,
-                        showTimer = !isReplayMode,
+                        showTimer = !showLiveAnalysis,
                         capturedPieces = bottomCapturedPieces,
                         materialAdvantage = bottomMaterialAdvantage
                     )
@@ -798,8 +983,12 @@ fun GameScreen(
                         moveHistorySize = moveHistory.size,
                         isEngineThinking = isEngineThinking,
                         isGameOver = isGameOver,
+                        isPassAndPlayResigned = isPassAndPlayResigned,
+                        isPlayPositionSession = isPlayPositionSession,
                         isReplayMode = isReplayMode,
+                        isEngineMode = gameMode == GameMode.ONE_PLAYER,
                         canResumeFromReplay = canResumeFromReplay,
+                        canPlayPosition = isReplayMode && !isDisplayedPositionTerminal,
                         canShowBestMove = isReplayMode && !isDisplayedPositionTerminal && !isEngineThinking,
                         isBestMoveShown = isReplayMode && hintMove != null,
                         isNearbyMode = isNearbyMode,
@@ -817,6 +1006,7 @@ fun GameScreen(
                             viewModel.undoMove()
                             onNavigationOrUndo()
                         },
+                        onSwapSides = handleSwapSides,
                         onOfferDraw = {
                             onOfferDraw()
                         },
@@ -828,9 +1018,19 @@ fun GameScreen(
                             selectedSquare = null
                             onNewGame()
                         },
+                        onResumePassAndPlay = {
+                            selectedSquare = null
+                            onResumePassAndPlay()
+                        },
                         onResumeFromReplay = {
                             selectedSquare = null
                             onResumeFromReplay()
+                        },
+                        onPlayPosition = {
+                            onNavigationOrUndo()
+                            playPositionMode = GameMode.ONE_PLAYER
+                            playPositionColor = displayedBoard.sideToMove
+                            showPlayPositionDialog = true
                         },
                         onShowReplayBestMove = {
                             if (hintMove != null) {
@@ -856,7 +1056,7 @@ fun GameScreen(
                     MoveHistoryCard(
                         movePairs = movePairs,
                         currentViewIndex = currentViewIndex,
-                        moveClassifications = if (isReplayMode) moveClassifications else emptyMap(),
+                        moveClassifications = if (showLiveAnalysis) moveClassifications else emptyMap(),
                         onMoveClick = { targetIndex ->
                             if (!isEngineThinking) {
                                 selectedSquare = null
@@ -967,13 +1167,14 @@ fun GameScreen(
             containerColor = colors.dialogBg,
             titleContentColor = colors.textPrimary,
             textContentColor = colors.textBody,
-            title = { Text("Resign Game?", fontWeight = FontWeight.Bold) },
+            title = { Text(if (isPlayPositionSession) "Stop Playing Position?" else "Resign Game?", fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    if (isNearbyMode) {
-                        "Are you sure you want to resign? $opponentName will win this match."
-                    } else {
-                        "Are you sure you want to resign? This will reset the board for a new game."
+                    when {
+                        isPlayPositionSession -> "Stop playing this position and return to the game viewer?"
+                        isNearbyMode -> "Are you sure you want to resign? $opponentName will win this match."
+                        gameMode == GameMode.ONE_PLAYER -> "Are you sure you want to resign and return to the previous screen?"
+                        else -> "Are you sure ${if (displayedBoard.sideToMove == Side.WHITE) "White" else "Black"} wants to resign? The game and clocks will stop."
                     }
                 )
             },
@@ -1000,7 +1201,7 @@ fun GameScreen(
                         contentColor = Color.White
                     )
                 ) {
-                    Text("Resign")
+                    Text(if (isPlayPositionSession) "Stop" else "Resign")
                 }
             }
         )
@@ -1110,7 +1311,232 @@ fun GameScreen(
         )
     }
 
-    if (isGameOver && !isCheckmate && !isStalemate && !isNearbyMode && !isReplayMode) {
+    if (showPlayPositionDialog && isReplayMode) {
+        val snappedElo = ((playPositionElo / 50f).roundToInt() * 50).coerceIn(500, 3650)
+        AlertDialog(
+            onDismissRequest = { showPlayPositionDialog = false },
+            containerColor = colors.dialogBg,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textBody,
+            title = { Text("Play This Position", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = if (currentViewIndex > 0) {
+                            "Continue playing from move $currentViewIndex:"
+                        } else {
+                            "Choose how you want to play from this position:"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textBody
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        val isEngineSelected = playPositionMode == GameMode.ONE_PLAYER
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    onNavigationOrUndo()
+                                    playPositionMode = GameMode.ONE_PLAYER
+                                },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isEngineSelected) colors.chipSelectedBg else colors.chipUnselectedBg,
+                            border = BorderStroke(
+                                width = if (isEngineSelected) 1.5.dp else 1.dp,
+                                color = if (isEngineSelected) colors.chipSelectedBorder else colors.chipUnselectedBorder
+                            )
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(vertical = 11.dp, horizontal = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "vs Engine",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isEngineSelected) Color.White else colors.textPrimary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+
+                        val is2PSelected = playPositionMode == GameMode.TWO_PLAYER
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    onNavigationOrUndo()
+                                    playPositionMode = GameMode.TWO_PLAYER
+                                },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (is2PSelected) colors.chipSelectedBg else colors.chipUnselectedBg,
+                            border = BorderStroke(
+                                width = if (is2PSelected) 1.5.dp else 1.dp,
+                                color = if (is2PSelected) colors.chipSelectedBorder else colors.chipUnselectedBorder
+                            )
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(vertical = 11.dp, horizontal = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "2P Mode",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (is2PSelected) Color.White else colors.textPrimary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
+                    if (playPositionMode == GameMode.ONE_PLAYER) {
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Text(
+                            text = "Play As",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.textSecondary
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            listOf(
+                                Triple(Side.WHITE, "White", Piece.WHITE_KING),
+                                Triple(Side.BLACK, "Black", Piece.BLACK_KING)
+                            ).forEach { (side, sideName, kingPiece) ->
+                                val selected = playPositionColor == side
+                                Surface(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            onNavigationOrUndo()
+                                            playPositionColor = side
+                                        },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (selected) colors.chipSelectedBg else colors.chipUnselectedBg,
+                                    border = BorderStroke(
+                                        width = if (selected) 1.5.dp else 1.dp,
+                                        color = if (selected) colors.chipSelectedBorder else colors.chipUnselectedBorder
+                                    )
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(vertical = 9.dp, horizontal = 8.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(22.dp)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(if (colors.isDark) Color(0xFF93A8D6) else Color(0xFFDCE5F6)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            PieceView(
+                                                piece = kingPiece,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = sideName,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (selected) Color.White else colors.textPrimary,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Engine Strength",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.textSecondary
+                            )
+                            Text(
+                                text = if (snappedElo >= 3650) {
+                                    "3650 ELO (Max)"
+                                } else {
+                                    "$snappedElo • ${formatStrengthLabel(snappedElo)}"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.accent
+                            )
+                        }
+                        Slider(
+                            value = playPositionElo,
+                            onValueChange = { playPositionElo = it },
+                            valueRange = 500f..3650f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = colors.accent,
+                                activeTrackColor = colors.accent,
+                                inactiveTrackColor = colors.progressTrack
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "Analyze Position.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary
+                        )
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showPlayPositionDialog = false
+                        onNavigationOrUndo()
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = colors.accent)
+                ) {
+                    Text("Cancel")
+                }
+            },
+            confirmButton = {
+                ElevatedButton(
+                    onClick = {
+                        showPlayPositionDialog = false
+                        selectedSquare = null
+                        onPlayPositionFromReplay(
+                            playPositionMode,
+                            if (playPositionMode == GameMode.ONE_PLAYER) playPositionColor else Side.WHITE,
+                            snappedElo
+                        )
+                    },
+                    colors = ButtonDefaults.elevatedButtonColors(
+                        containerColor = colors.buttonPrimaryBg,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text("Start Game", fontWeight = FontWeight.SemiBold)
+                }
+            }
+        )
+    }
+
+    if (isGameOver && !isCheckmate && !isStalemate && !isTimeout && !isNearbyMode && !isReplayMode && !isPassAndPlayResigned) {
         AlertDialog(
             onDismissRequest = { },
             containerColor = colors.dialogBg,
@@ -1123,7 +1549,7 @@ fun GameScreen(
                     onClick = onBackToMenu,
                     colors = ButtonDefaults.textButtonColors(contentColor = colors.accent)
                 ) {
-                    Text("Back to Menu")
+                    Text(if (isPlayPositionSession) "Back to Viewer" else "Back to Menu")
                 }
             },
             confirmButton = {
@@ -1148,8 +1574,11 @@ fun GameScreen(
 private fun GameOverflowMenu(
     expanded: Boolean,
     showSaveOption: Boolean,
+    showSwapSidesOption: Boolean = false,
+    nextPlayerSideLabel: String = "Black",
     onExpand: () -> Unit,
     onDismiss: () -> Unit,
+    onSwapSidesClick: () -> Unit = {},
     onSaveClick: () -> Unit,
     onExportPgnClick: () -> Unit
 ) {
@@ -1169,8 +1598,51 @@ private fun GameOverflowMenu(
             containerColor = colors.dialogBg,
             border = BorderStroke(1.dp, colors.cardBorder),
             shadowElevation = 10.dp,
-            modifier = Modifier.widthIn(min = 216.dp)
+            modifier = Modifier.widthIn(min = 228.dp)
         ) {
+            if (showSwapSidesOption) {
+                DropdownMenuItem(
+                    leadingIcon = {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (colors.isDark) Color(0x284EE2FF) else Color(0x1A1A56DB)
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = SwapSidesMenuIcon,
+                                contentDescription = null,
+                                tint = colors.accent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    },
+                    text = {
+                        Column(modifier = Modifier.padding(vertical = 2.dp)) {
+                            Text(
+                                text = "Swap Sides & Move",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = "Play as $nextPlayerSideLabel from here",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                    },
+                    onClick = onSwapSidesClick,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                )
+                HorizontalDivider(
+                    color = colors.divider,
+                    modifier = Modifier.padding(horizontal = 12.dp)
+                )
+            }
             if (showSaveOption) {
                 DropdownMenuItem(
                     leadingIcon = {
@@ -1400,17 +1872,55 @@ private fun TurnStatusText(
     isEngineThinking: Boolean
 ) {
     val colors = LocalAppColors.current
-    Text(
-        text = statusText,
-        style = MaterialTheme.typography.bodyMedium,
-        fontWeight = if (isEngineThinking || isInCheck || isCheckmate) FontWeight.SemiBold else FontWeight.Medium,
-        color = when {
-            isCheckmate -> colors.accent
-            isInCheck -> if (colors.isDark) Color(0xFFFF8A80) else Color(0xFFB71C1C)
-            isEngineThinking -> colors.accent
-            else -> colors.textBody
+    val isThinkingPrompt = isEngineThinking && statusText == "Engine is thinking..."
+    var thinkingDotCount by remember { mutableIntStateOf(1) }
+
+    LaunchedEffect(isThinkingPrompt) {
+        if (!isThinkingPrompt) {
+            thinkingDotCount = 1
+            return@LaunchedEffect
         }
-    )
+        thinkingDotCount = 1
+        while (true) {
+            delay(350L)
+            thinkingDotCount = if (thinkingDotCount >= 3) 1 else thinkingDotCount + 1
+        }
+    }
+
+    val textColor = when {
+        isCheckmate -> colors.accent
+        isInCheck -> if (colors.isDark) Color(0xFFFF8A80) else Color(0xFFB71C1C)
+        isEngineThinking -> colors.accent
+        else -> colors.textBody
+    }
+
+    if (isThinkingPrompt) {
+        val annotated = remember(thinkingDotCount) {
+            buildAnnotatedString {
+                append("Engine is thinking")
+                append(".".repeat(thinkingDotCount))
+                val hiddenDots = 3 - thinkingDotCount
+                if (hiddenDots > 0) {
+                    withStyle(SpanStyle(color = Color.Transparent)) {
+                        append(".".repeat(hiddenDots))
+                    }
+                }
+            }
+        }
+        Text(
+            text = annotated,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = textColor
+        )
+    } else {
+        Text(
+            text = statusText,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = if (isEngineThinking || isInCheck || isCheckmate) FontWeight.SemiBold else FontWeight.Medium,
+            color = textColor
+        )
+    }
 }
 
 @Composable
@@ -1419,8 +1929,12 @@ private fun GameControlRow(
     moveHistorySize: Int,
     isEngineThinking: Boolean,
     isGameOver: Boolean,
+    isPassAndPlayResigned: Boolean = false,
+    isPlayPositionSession: Boolean = false,
     isReplayMode: Boolean = false,
+    isEngineMode: Boolean = false,
     canResumeFromReplay: Boolean = false,
+    canPlayPosition: Boolean = false,
     canShowBestMove: Boolean = false,
     isBestMoveShown: Boolean = false,
     isNearbyMode: Boolean = false,
@@ -1430,10 +1944,13 @@ private fun GameControlRow(
     rematchRequested: Boolean = false,
     onNavigate: (Int) -> Unit,
     onUndo: () -> Unit,
+    onSwapSides: () -> Unit = {},
     onOfferDraw: () -> Unit = {},
     onResign: () -> Unit,
     onNewGame: () -> Unit = {},
+    onResumePassAndPlay: () -> Unit = {},
     onResumeFromReplay: () -> Unit = {},
+    onPlayPosition: () -> Unit = {},
     onShowReplayBestMove: () -> Unit = {},
     onRequestRematch: () -> Unit = {},
     onFlipBoard: () -> Unit,
@@ -1441,6 +1958,9 @@ private fun GameControlRow(
     onHint: () -> Unit
 ) {
     val colors = LocalAppColors.current
+    val useCompactEngineNav = isEngineMode && !isReplayMode
+    val useCompactNav = useCompactEngineNav || isReplayMode || isPassAndPlayResigned
+    val isDenseReplayRow = isReplayMode && canResumeFromReplay
     val controlButtonColors = ButtonDefaults.elevatedButtonColors(
         containerColor = colors.buttonPrimaryBg,
         contentColor = Color.White,
@@ -1449,45 +1969,75 @@ private fun GameControlRow(
     )
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.spacedBy(
+            when {
+                isDenseReplayRow -> 4.dp
+                useCompactNav -> 5.dp
+                else -> 6.dp
+            }
+        ),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        ElevatedButton(
-            onClick = { onNavigate(0) },
-            enabled = currentViewIndex > 0,
-            shape = RoundedCornerShape(12.dp),
-            colors = controlButtonColors,
-            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
-            modifier = Modifier.weight(0.85f)
-        ) { Text("|<", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }
+        if (!useCompactNav) {
+            ElevatedButton(
+                onClick = { onNavigate(0) },
+                enabled = currentViewIndex > 0,
+                shape = RoundedCornerShape(12.dp),
+                colors = controlButtonColors,
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                modifier = Modifier.weight(0.85f)
+            ) { Text("|<", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }
+        }
 
-        ElevatedButton(
+        // Single-step back (tap) / jump to start (long-press)
+        LongPressNavButton(
+            label = "<",
+            enabled = currentViewIndex > 0,
             onClick = { onNavigate(currentViewIndex - 1) },
-            enabled = currentViewIndex > 0,
-            shape = RoundedCornerShape(12.dp),
-            colors = controlButtonColors,
-            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
-            modifier = Modifier.weight(0.85f)
-        ) { Text("<", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }
+            onLongClick = { onNavigate(0) },
+            modifier = Modifier.weight(
+                when {
+                    isDenseReplayRow -> 0.52f
+                    isReplayMode -> 0.60f
+                    isPassAndPlayResigned -> 0.68f
+                    useCompactEngineNav -> 0.78f
+                    else -> 0.85f
+                }
+            )
+        )
 
-        ElevatedButton(
+        // Single-step forward (tap) / jump to latest (long-press)
+        LongPressNavButton(
+            label = ">",
+            enabled = currentViewIndex < moveHistorySize,
             onClick = { onNavigate(currentViewIndex + 1) },
-            enabled = currentViewIndex < moveHistorySize,
-            shape = RoundedCornerShape(12.dp),
-            colors = controlButtonColors,
-            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
-            modifier = Modifier.weight(0.85f)
-        ) { Text(">", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }
+            onLongClick = { onNavigate(moveHistorySize) },
+            modifier = Modifier.weight(
+                when {
+                    isDenseReplayRow -> 0.52f
+                    isReplayMode -> 0.60f
+                    isPassAndPlayResigned -> 0.68f
+                    useCompactEngineNav -> 0.78f
+                    else -> 0.85f
+                }
+            )
+        )
 
-        ElevatedButton(
-            onClick = { onNavigate(moveHistorySize) },
-            enabled = currentViewIndex < moveHistorySize,
-            shape = RoundedCornerShape(12.dp),
-            colors = controlButtonColors,
-            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
-            modifier = Modifier.weight(0.85f)
-        ) { Text(">|", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }
+        if (!useCompactNav) {
+            ElevatedButton(
+                onClick = { onNavigate(moveHistorySize) },
+                enabled = currentViewIndex < moveHistorySize,
+                shape = RoundedCornerShape(12.dp),
+                colors = controlButtonColors,
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                modifier = Modifier.weight(0.85f)
+            ) { Text(">|", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }
+        }
 
         if (isReplayMode) {
+            val replayFontSize = if (isDenseReplayRow) 10.5.sp else 11.sp
+            val replayHorizontalPadding = if (isDenseReplayRow) 2.dp else 3.dp
+
             ElevatedButton(
                 onClick = onShowReplayBestMove,
                 enabled = canShowBestMove,
@@ -1498,11 +2048,91 @@ private fun GameControlRow(
                     disabledContainerColor = colors.buttonDisabledBg,
                     disabledContentColor = colors.buttonDisabledText
                 ),
-                contentPadding = PaddingValues(horizontal = 5.dp, vertical = 8.dp),
-                modifier = Modifier.weight(if (canResumeFromReplay) 1.75f else 1.95f)
+                contentPadding = PaddingValues(horizontal = replayHorizontalPadding, vertical = 8.dp),
+                modifier = Modifier.weight(if (isDenseReplayRow) 1.20f else 1.38f)
             ) {
                 Text(
                     text = "Best Move",
+                    fontSize = replayFontSize,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+
+            ElevatedButton(
+                onClick = onPlayPosition,
+                enabled = canPlayPosition,
+                shape = RoundedCornerShape(12.dp),
+                colors = controlButtonColors,
+                contentPadding = PaddingValues(horizontal = replayHorizontalPadding, vertical = 8.dp),
+                modifier = Modifier.weight(if (isDenseReplayRow) 1.38f else 1.64f)
+            ) {
+                Text(
+                    text = "Play Position",
+                    fontSize = replayFontSize,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+
+            if (canResumeFromReplay) {
+                ElevatedButton(
+                    onClick = onResumeFromReplay,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = controlButtonColors,
+                    contentPadding = PaddingValues(horizontal = replayHorizontalPadding, vertical = 8.dp),
+                    modifier = Modifier.weight(0.96f)
+                ) {
+                    Text(
+                        text = "Resume",
+                        fontSize = replayFontSize,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+
+            ElevatedButton(
+                onClick = onFlipBoard,
+                shape = RoundedCornerShape(12.dp),
+                colors = controlButtonColors,
+                contentPadding = PaddingValues(horizontal = replayHorizontalPadding, vertical = 8.dp),
+                modifier = Modifier.weight(if (isDenseReplayRow) 0.66f else 0.78f)
+            ) {
+                Text(
+                    text = "Flip",
+                    fontSize = replayFontSize,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        } else if (isPassAndPlayResigned) {
+            ElevatedButton(
+                onClick = onFlipBoard,
+                shape = RoundedCornerShape(12.dp),
+                colors = controlButtonColors,
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                modifier = Modifier.weight(0.88f)
+            ) { Text("Flip", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
+
+            ElevatedButton(
+                onClick = onResumePassAndPlay,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.elevatedButtonColors(
+                    containerColor = colors.chipSelectedBg,
+                    contentColor = Color.White,
+                    disabledContainerColor = colors.buttonDisabledBg,
+                    disabledContentColor = colors.buttonDisabledText
+                ),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1.28f)
+            ) {
+                Text(
+                    text = "Resume",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -1511,31 +2141,36 @@ private fun GameControlRow(
             }
 
             ElevatedButton(
-                onClick = onFlipBoard,
+                onClick = onNewGame,
                 shape = RoundedCornerShape(12.dp),
                 colors = controlButtonColors,
                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
-                modifier = Modifier.weight(0.95f)
-            ) { Text("Flip", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
-
-            if (canResumeFromReplay) {
-                ElevatedButton(
-                    onClick = onResumeFromReplay,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = controlButtonColors,
-                    contentPadding = PaddingValues(horizontal = 5.dp, vertical = 8.dp),
-                    modifier = Modifier.weight(1.45f)
-                ) {
-                    Text(
-                        text = "Resume",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
+                modifier = Modifier.weight(1.50f)
+            ) {
+                Text(
+                    text = "New Game",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
         } else {
+            if (useCompactEngineNav && !isGameOver) {
+                ElevatedButton(
+                    onClick = onSwapSides,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.elevatedButtonColors(
+                        containerColor = colors.chipSelectedBg,
+                        contentColor = Color.White,
+                        disabledContainerColor = colors.buttonDisabledBg,
+                        disabledContentColor = colors.buttonDisabledText
+                    ),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1.05f)
+                ) { Text("Swap", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
+            }
+
             if (isNearbyMode) {
                 if (!isGameOver) {
                     ElevatedButton(
@@ -1559,8 +2194,8 @@ private fun GameControlRow(
                     shape = RoundedCornerShape(12.dp),
                     colors = controlButtonColors,
                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
-                    modifier = Modifier.weight(1.15f)
-                ) { Text("Undo", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
+                    modifier = Modifier.weight(if (useCompactEngineNav) 1.05f else 1.15f)
+                ) { Text("Undo", fontSize = if (useCompactEngineNav) 12.sp else 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
             }
 
             if (allowHints && !isGameOver) {
@@ -1575,8 +2210,8 @@ private fun GameControlRow(
                         disabledContentColor = colors.buttonDisabledText
                     ),
                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
-                    modifier = Modifier.weight(1f)
-                ) { Text("Hint", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
+                    modifier = Modifier.weight(if (useCompactEngineNav) 0.95f else 1f)
+                ) { Text("Hint", fontSize = if (useCompactEngineNav) 12.sp else 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
             }
 
             ElevatedButton(
@@ -1584,8 +2219,8 @@ private fun GameControlRow(
                 shape = RoundedCornerShape(12.dp),
                 colors = controlButtonColors,
                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
-                modifier = Modifier.weight(1f)
-            ) { Text("Flip", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
+                modifier = Modifier.weight(if (useCompactEngineNav) 0.92f else 1f)
+            ) { Text("Flip", fontSize = if (useCompactEngineNav) 12.sp else 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
 
             if (isGameOver) {
                 if (isNearbyMode) {
@@ -1634,9 +2269,44 @@ private fun GameControlRow(
                         disabledContentColor = colors.buttonDisabledText
                     ),
                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
-                    modifier = Modifier.weight(1.35f)
-                ) { Text("Resign", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
+                    modifier = Modifier.weight(if (useCompactEngineNav) 1.32f else 1.35f)
+                ) { Text(if (isPlayPositionSession) "Stop" else "Resign", fontSize = if (useCompactEngineNav) 12.sp else 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
             }
+        }
+    }
+}
+
+@Composable
+private fun LongPressNavButton(
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalAppColors.current
+    Surface(
+        modifier = modifier
+            .height(40.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .combinedClickable(
+                enabled = enabled,
+                onClick = onClick,
+                onLongClick = onLongClick
+            ),
+        shape = RoundedCornerShape(12.dp),
+        color = if (enabled) colors.buttonPrimaryBg else colors.buttonDisabledBg,
+        shadowElevation = if (enabled) 2.dp else 0.dp
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                text = label,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (enabled) Color.White else colors.buttonDisabledText,
+                maxLines = 1,
+                softWrap = false
+            )
         }
     }
 }
@@ -1893,6 +2563,7 @@ private fun PartyPopperOverlay() {
 fun TimerView(
     timeFlow: StateFlow<Long>,
     label: String,
+    roleSuffix: String? = null,
     isActive: Boolean = false,
     showTimer: Boolean = true,
     capturedPieces: List<Piece> = emptyList(),
@@ -1922,14 +2593,36 @@ fun TimerView(
                     .weight(1f)
                     .padding(end = if (showTimer) 10.dp else 0.dp)
             ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (roleSuffix != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Text(
+                            text = " • $roleSuffix",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.textSecondary,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                } else {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 if (showCapturedStrip) {
                     Spacer(modifier = Modifier.height(3.dp))
                     CapturedPiecesStrip(

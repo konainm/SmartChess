@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import com.example.stockfishchess.R
 import com.example.stockfishchess.game.BoardPieceOrientation
 import com.example.stockfishchess.ui.components.AppBackButtonRow
+import com.example.stockfishchess.ui.components.TimeControlSelector
 import com.example.stockfishchess.ui.theme.LocalAppColors
 import com.example.stockfishchess.utils.DeviceInfo
 import com.github.bhlangonijr.chesslib.Side
@@ -73,10 +74,11 @@ fun GameSetupScreen(
     is1PMode: Boolean,
     onFeedback: () -> Unit = {},
     onBack: () -> Unit = {},
-    onStartGame: (timeMinutes: Int, playerColor: Side, elo: Int, pieceOrientation: BoardPieceOrientation, allowHints: Boolean, maxThinkTimeSeconds: Int?) -> Unit
+    onStartGame: (timeMinutes: Int, timeIncrementSeconds: Int, playerColor: Side, elo: Int, pieceOrientation: BoardPieceOrientation, allowHints: Boolean, maxThinkTimeSeconds: Int?) -> Unit
 ) {
     val colors = LocalAppColors.current
     var selectedTime by rememberSaveable { mutableIntStateOf(0) }
+    var selectedIncrement by rememberSaveable { mutableIntStateOf(0) }
     var selectedColor by rememberSaveable { mutableStateOf(Side.WHITE) }
     var selectedElo by rememberSaveable { mutableFloatStateOf(3650f) }
     var selectedMaxThinkTime by rememberSaveable { mutableFloatStateOf(61f) }
@@ -104,17 +106,19 @@ fun GameSetupScreen(
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = if (is1PMode) "1 Player Setup" else "2 Player Setup",
+                text = if (is1PMode) "Play vs Engine" else "Local Multiplayer",
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold,
                 color = colors.textPrimary
             )
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = if (is1PMode) "Play vs Engine" else "Pass & Play Local Match",
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.accent
-            )
+            if (!is1PMode) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Pass & Play Local Match",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.accent
+                )
+            }
 
             Spacer(modifier = Modifier.height(28.dp))
 
@@ -134,42 +138,15 @@ fun GameSetupScreen(
                     )
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    val timeOptions = listOf(5 to "5 Min", 10 to "10 Min", 15 to "15 Min", 0 to "Unlimited")
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        timeOptions.forEach { (minutes, label) ->
-                            val isSelected = selectedTime == minutes
-                            Surface(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        selectedTime = minutes
-                                        onFeedback()
-                                    },
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (isSelected) colors.chipSelectedBg else colors.chipUnselectedBg,
-                                border = BorderStroke(
-                                    width = if (isSelected) 1.5.dp else 1.dp,
-                                    color = if (isSelected) colors.chipSelectedBorder else colors.chipUnselectedBorder
-                                )
-                            ) {
-                                Box(
-                                    modifier = Modifier.padding(vertical = 12.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (isSelected) Color.White else colors.textBody
-                                    )
-                                }
-                            }
+                    TimeControlSelector(
+                        selectedMinutes = selectedTime,
+                        selectedIncrementSeconds = selectedIncrement,
+                        onSelect = { minutes, incrementSeconds ->
+                            selectedTime = minutes
+                            selectedIncrement = incrementSeconds
+                            onFeedback()
                         }
-                    }
+                    )
                 }
             }
 
@@ -329,79 +306,81 @@ fun GameSetupScreen(
                     }
                 }
                 
-                Spacer(modifier = Modifier.height(16.dp))
-                
-                // Max Think Time Card
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = colors.cardBg),
-                    border = BorderStroke(1.dp, colors.cardBorder)
-                ) {
-                    Column(modifier = Modifier.padding(20.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Engine Think Time Per Move",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.textPrimary
-                            )
-                            val thinkTimeValue = selectedMaxThinkTime.roundToInt()
-                            Text(
-                                text = if (thinkTimeValue == 61) "No Limit (Max)" else "$thinkTimeValue sec",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = colors.accent
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
-                        val sliderColors = SliderDefaults.colors(
-                            thumbColor = colors.accent,
-                            activeTrackColor = colors.progressActive,
-                            inactiveTrackColor = colors.chipUnselectedBg,
-                            activeTickColor = Color.Transparent,
-                            inactiveTickColor = Color.Transparent
-                        )
-                        Slider(
-                            value = selectedMaxThinkTime,
-                            onValueChange = { raw ->
-                                val snapped = raw.roundToInt()
-                                if (snapped != selectedMaxThinkTime.roundToInt()) {
-                                    selectedMaxThinkTime = snapped.toFloat()
-                                    onFeedback()
-                                }
-                            },
-                            valueRange = 3f..61f,
-                            steps = 57,
-                            colors = sliderColors,
-                            track = { sliderState ->
-                                SliderDefaults.Track(
-                                    sliderState = sliderState,
-                                    colors = sliderColors,
-                                    drawStopIndicator = null,
-                                    drawTick = { _, _ -> }
+                if (selectedTime == 0) {
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    // Max Think Time Card (only shown for Unlimited time control)
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(containerColor = colors.cardBg),
+                        border = BorderStroke(1.dp, colors.cardBorder)
+                    ) {
+                        Column(modifier = Modifier.padding(20.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Engine Think Time Per Move",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.textPrimary
+                                )
+                                val thinkTimeValue = selectedMaxThinkTime.roundToInt()
+                                Text(
+                                    text = if (thinkTimeValue == 61) "No Limit (Max)" else "$thinkTimeValue sec",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.accent
                                 )
                             }
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text("3 sec", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-                            Text("No Limit (Max)", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-                        }
-
-                        if (selectedMaxThinkTime < 61f) {
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Text(
-                                text = "Warning: Limiting think time restricts calculation depth, which may prevent the engine from finding the absolute best moves.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textSecondary
+                            Spacer(modifier = Modifier.height(8.dp))
+                            val sliderColors = SliderDefaults.colors(
+                                thumbColor = colors.accent,
+                                activeTrackColor = colors.progressActive,
+                                inactiveTrackColor = colors.chipUnselectedBg,
+                                activeTickColor = Color.Transparent,
+                                inactiveTickColor = Color.Transparent
                             )
+                            Slider(
+                                value = selectedMaxThinkTime,
+                                onValueChange = { raw ->
+                                    val snapped = raw.roundToInt()
+                                    if (snapped != selectedMaxThinkTime.roundToInt()) {
+                                        selectedMaxThinkTime = snapped.toFloat()
+                                        onFeedback()
+                                    }
+                                },
+                                valueRange = 3f..61f,
+                                steps = 57,
+                                colors = sliderColors,
+                                track = { sliderState ->
+                                    SliderDefaults.Track(
+                                        sliderState = sliderState,
+                                        colors = sliderColors,
+                                        drawStopIndicator = null,
+                                        drawTick = { _, _ -> }
+                                    )
+                                }
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("3 sec", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                                Text("No Limit (Max)", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                            }
+
+                            if (selectedMaxThinkTime < 61f) {
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Text(
+                                    text = "Warning: Limiting think time restricts calculation depth, which may prevent the engine from finding the absolute best moves.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary
+                                )
+                            }
                         }
                     }
                 }
@@ -582,8 +561,8 @@ fun GameSetupScreen(
 
             ElevatedButton(
                 onClick = { 
-                    val maxThinkTime = selectedMaxThinkTime.roundToInt().takeIf { it <= 60 }
-                    onStartGame(selectedTime, selectedColor, selectedElo.toInt(), selectedOrientation, allowHints, maxThinkTime) 
+                    val maxThinkTime = if (selectedTime == 0) selectedMaxThinkTime.roundToInt().takeIf { it <= 60 } else null
+                    onStartGame(selectedTime, selectedIncrement, selectedColor, selectedElo.toInt(), selectedOrientation, allowHints, maxThinkTime) 
                 },
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.elevatedButtonColors(

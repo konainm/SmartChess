@@ -12,7 +12,8 @@ sealed interface NearbyMessage {
         val timeMinutes: Int,
         val guestColor: Side,
         val hostName: String,
-        val allowHints: Boolean = false
+        val allowHints: Boolean = false,
+        val timeIncrementSeconds: Int = 0
     ) : NearbyMessage
 
     data class MoveMade(
@@ -30,7 +31,8 @@ sealed interface NearbyMessage {
     data class AcceptRematch(
         val guestColor: Side,
         val timeMinutes: Int,
-        val allowHints: Boolean = false
+        val allowHints: Boolean = false,
+        val timeIncrementSeconds: Int = 0
     ) : NearbyMessage
     data object DeclineRematch : NearbyMessage
     data object Leave : NearbyMessage
@@ -41,7 +43,8 @@ object NearbyProtocol {
     const val MAX_PAYLOAD_BYTES = 1024
     const val MAX_DISPLAY_NAME_LENGTH = 24
     const val MAX_TIME_MINUTES = 180
-    private const val MAX_TIME_MS = MAX_TIME_MINUTES.toLong() * 60_000L
+    const val MAX_INCREMENT_SECONDS = 180
+    private const val MAX_TIME_MS = (MAX_TIME_MINUTES.toLong() + 180L) * 60_000L
 
     fun sanitizePeerName(raw: String, fallback: String = "Opponent"): String =
         PipeCodec.sanitizeLabel(raw, MAX_DISPLAY_NAME_LENGTH, fallback)
@@ -54,7 +57,8 @@ object NearbyProtocol {
                 message.timeMinutes.coerceIn(0, MAX_TIME_MINUTES).toString(),
                 message.guestColor.name,
                 PipeCodec.escape(sanitizePeerName(message.hostName, "Host")),
-                if (message.allowHints) "1" else "0"
+                if (message.allowHints) "1" else "0",
+                message.timeIncrementSeconds.coerceIn(0, MAX_INCREMENT_SECONDS).toString()
             ).joinToString("|")
 
             is NearbyMessage.MoveMade -> listOf(
@@ -76,7 +80,8 @@ object NearbyProtocol {
                 "ACCEPT_REMATCH",
                 message.guestColor.name,
                 message.timeMinutes.coerceIn(0, MAX_TIME_MINUTES).toString(),
-                if (message.allowHints) "1" else "0"
+                if (message.allowHints) "1" else "0",
+                message.timeIncrementSeconds.coerceIn(0, MAX_INCREMENT_SECONDS).toString()
             ).joinToString("|")
             NearbyMessage.DeclineRematch -> "$PROTOCOL_VERSION|DECLINE_REMATCH"
             NearbyMessage.Leave -> "$PROTOCOL_VERSION|LEAVE"
@@ -98,7 +103,8 @@ object NearbyProtocol {
                 val guestColor = parseSide(parts[3]) ?: return null
                 val hostName = sanitizePeerName(PipeCodec.unescape(parts[4]), "Opponent")
                 val allowHints = parts.getOrNull(5) == "1"
-                NearbyMessage.StartGame(timeMinutes, guestColor, hostName, allowHints)
+                val incrementSeconds = (parts.getOrNull(6)?.toIntOrNull() ?: 0).coerceIn(0, MAX_INCREMENT_SECONDS)
+                NearbyMessage.StartGame(timeMinutes, guestColor, hostName, allowHints, incrementSeconds)
             }
 
             "MOVE" -> {
@@ -121,7 +127,8 @@ object NearbyProtocol {
                 val guestColor = parseSide(parts[2]) ?: return null
                 val timeMinutes = parts[3].toIntOrNull()?.coerceIn(0, MAX_TIME_MINUTES) ?: return null
                 val allowHints = parts.getOrNull(4) == "1"
-                NearbyMessage.AcceptRematch(guestColor, timeMinutes, allowHints)
+                val incrementSeconds = (parts.getOrNull(5)?.toIntOrNull() ?: 0).coerceIn(0, MAX_INCREMENT_SECONDS)
+                NearbyMessage.AcceptRematch(guestColor, timeMinutes, allowHints, incrementSeconds)
             }
             "DECLINE_REMATCH" -> NearbyMessage.DeclineRematch
             "LEAVE" -> NearbyMessage.Leave

@@ -48,13 +48,9 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -573,9 +569,9 @@ private fun HomeActionGrid(
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         BentoModeTile(
-            title = "2P Nearby",
-            subtitle = "Phone-to-phone",
-            badgeText = "NEARBY",
+            title = "Nearby Multiplayer",
+            subtitle = "2P Phone-to-phone",
+            badgeText = "LOCAL NETWORK",
             badgeColor = modeBadgeBg,
             badgeTextColor = modeBadgeText,
             onClick = onNearby2PClick,
@@ -591,7 +587,7 @@ private fun HomeActionGrid(
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.ic_nearby_chess),
-                        contentDescription = "2P Nearby",
+                        contentDescription = "Nearby Multiplayer",
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.size(31.dp)
                     )
@@ -600,9 +596,9 @@ private fun HomeActionGrid(
         )
 
         BentoModeTile(
-            title = "Pass & Play",
+            title = "Local Multiplayer",
             subtitle = "2P on same device",
-            badgeText = "LOCAL",
+            badgeText = "ON DEVICE",
             badgeColor = modeBadgeBg,
             badgeTextColor = modeBadgeText,
             onClick = on2PClick,
@@ -618,7 +614,7 @@ private fun HomeActionGrid(
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.piece_rk),
-                        contentDescription = "Pass and Play",
+                        contentDescription = "Local Multiplayer",
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.size(28.dp)
                     )
@@ -792,11 +788,13 @@ private fun BentoModeTile(
                     ) {
                         Text(
                             text = badgeText,
-                            fontSize = 10.sp,
+                            fontSize = 9.sp,
                             fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.6.sp,
+                            letterSpacing = 0.4.sp,
                             color = badgeTextColor,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
                         )
                     }
                 }
@@ -806,6 +804,7 @@ private fun BentoModeTile(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleSmall,
+                    fontSize = 13.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = colors.textPrimary,
                     maxLines = 1,
@@ -827,8 +826,6 @@ private fun BentoModeTile(
 @Composable
 private fun FooterCredits() {
     val colors = LocalAppColors.current
-    val uriHandler = LocalUriHandler.current
-    val haptic = LocalHapticFeedback.current
 
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text(
@@ -837,27 +834,11 @@ private fun FooterCredits() {
             color = colors.textSecondary
         )
         Spacer(modifier = Modifier.height(4.dp))
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
-        ) {
-            Text(
-                text = "Developed by konainm | ",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textSecondary
-            )
-            Text(
-                text = "GitHub",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.accent,
-                fontWeight = FontWeight.SemiBold,
-                textDecoration = TextDecoration.Underline,
-                modifier = Modifier.clickable {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    uriHandler.openUri("https://github.com/konainm/SmartChess")
-                }
-            )
-        }
+        Text(
+            text = "Developed by konainm",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.textSecondary
+        )
     }
 }
 

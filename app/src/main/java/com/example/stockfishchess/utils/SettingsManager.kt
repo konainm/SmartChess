@@ -30,6 +30,7 @@ class SettingsManager(private val context: Context) {
     companion object {
         val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
         val SHOW_CPU_USAGE = booleanPreferencesKey("show_cpu_usage")
+        val PRE_MOVE_ENABLED = booleanPreferencesKey("pre_move_enabled")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val BOARD_STYLE = stringPreferencesKey("board_style")
         val NEARBY_DISPLAY_NAME = stringPreferencesKey("nearby_display_name")
@@ -43,6 +44,11 @@ class SettingsManager(private val context: Context) {
     val showCpuUsageFlow: Flow<Boolean> = context.dataStore.data
         .map { preferences ->
             preferences[SHOW_CPU_USAGE] ?: true
+        }
+
+    val preMoveEnabledFlow: Flow<Boolean> = context.dataStore.data
+        .map { preferences ->
+            preferences[PRE_MOVE_ENABLED] ?: true
         }
 
     val themeModeFlow: Flow<ThemeMode> = context.dataStore.data
@@ -74,12 +80,14 @@ class SettingsManager(private val context: Context) {
     suspend fun updateAll(
         hapticsEnabled: Boolean,
         showCpuUsage: Boolean,
+        preMoveEnabled: Boolean,
         themeMode: ThemeMode,
         boardStyle: BoardStyle
     ) {
         context.dataStore.edit { preferences ->
             preferences[HAPTICS_ENABLED] = hapticsEnabled
             preferences[SHOW_CPU_USAGE] = showCpuUsage
+            preferences[PRE_MOVE_ENABLED] = preMoveEnabled
             preferences[THEME_MODE] = themeMode.name
             preferences[BOARD_STYLE] = boardStyle.name
         }

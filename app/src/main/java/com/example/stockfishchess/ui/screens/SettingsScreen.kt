@@ -49,9 +49,10 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 fun SettingsScreen(
     hapticsEnabled: Boolean,
     showCpuUsage: Boolean,
+    preMoveEnabled: Boolean,
     themeMode: ThemeMode,
     boardStyle: BoardStyle,
-    onSaveSettings: (Boolean, Boolean, ThemeMode, BoardStyle) -> Unit,
+    onSaveSettings: (Boolean, Boolean, Boolean, ThemeMode, BoardStyle) -> Unit,
     onBack: () -> Unit
 ) {
     val colors = LocalAppColors.current
@@ -59,6 +60,7 @@ fun SettingsScreen(
 
     var localHapticsEnabled by remember { mutableStateOf(hapticsEnabled) }
     var localShowCpuUsage by remember { mutableStateOf(showCpuUsage) }
+    var localPreMoveEnabled by remember { mutableStateOf(preMoveEnabled) }
     var localThemeMode by remember { mutableStateOf(themeMode) }
     var localBoardStyle by remember { mutableStateOf(boardStyle) }
 
@@ -72,6 +74,7 @@ fun SettingsScreen(
 
     val hasChanges = localHapticsEnabled != hapticsEnabled ||
         localShowCpuUsage != showCpuUsage ||
+        localPreMoveEnabled != preMoveEnabled ||
         localThemeMode != themeMode ||
         localBoardStyle != boardStyle
 
@@ -312,6 +315,30 @@ fun SettingsScreen(
                             )
                         )
                     }
+
+                    Spacer(modifier = Modifier.height(20.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text("Pre-Move", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary, fontWeight = FontWeight.SemiBold)
+                            Text("Queue one move during opponent's turn (vs Engine & 2P Nearby)", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                        }
+                        Switch(
+                            checked = localPreMoveEnabled,
+                            onCheckedChange = {
+                                localPreMoveEnabled = it
+                                triggerHaptic()
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = colors.buttonPrimaryBg
+                            )
+                        )
+                    }
                 }
             }
 
@@ -320,7 +347,7 @@ fun SettingsScreen(
             ElevatedButton(
                 onClick = {
                     triggerHaptic()
-                    onSaveSettings(localHapticsEnabled, localShowCpuUsage, localThemeMode, localBoardStyle)
+                    onSaveSettings(localHapticsEnabled, localShowCpuUsage, localPreMoveEnabled, localThemeMode, localBoardStyle)
                     onBack()
                 },
                 enabled = hasChanges,

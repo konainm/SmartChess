@@ -50,6 +50,9 @@ class GameViewModel : ViewModel() {
     private val _hintMove = MutableStateFlow<Move?>(null)
     val hintMove: StateFlow<Move?> = _hintMove.asStateFlow()
 
+    private val _queuedPreMove = MutableStateFlow<Move?>(null)
+    val queuedPreMove: StateFlow<Move?> = _queuedPreMove.asStateFlow()
+
     private val fens = mutableListOf<String>()
     private val moves = mutableListOf<Move>()
     private val moveRecordList = mutableListOf<MoveRecord>()
@@ -76,6 +79,9 @@ class GameViewModel : ViewModel() {
 
     private val _isGameOver = MutableStateFlow(false)
     val isGameOver: StateFlow<Boolean> = _isGameOver.asStateFlow()
+
+    private val _isPassAndPlayResigned = MutableStateFlow(false)
+    val isPassAndPlayResigned: StateFlow<Boolean> = _isPassAndPlayResigned.asStateFlow()
 
     private val _gameOverMessage = MutableStateFlow("")
     val gameOverMessage: StateFlow<String> = _gameOverMessage.asStateFlow()
@@ -112,6 +118,14 @@ class GameViewModel : ViewModel() {
     private val _canResumeFromReplay = MutableStateFlow(false)
     val canResumeFromReplay: StateFlow<Boolean> = _canResumeFromReplay.asStateFlow()
 
+    private val _isImportedPgnReplay = MutableStateFlow(false)
+    val isImportedPgnReplay: StateFlow<Boolean> = _isImportedPgnReplay.asStateFlow()
+
+    private val _isPlayPositionSession = MutableStateFlow(false)
+    val isPlayPositionSession: StateFlow<Boolean> = _isPlayPositionSession.asStateFlow()
+
+    private var playPositionReturnPly: Int = 0
+
     private val _replayWhiteLabel = MutableStateFlow<String?>(null)
     val replayWhiteLabel: StateFlow<String?> = _replayWhiteLabel.asStateFlow()
 
@@ -125,21 +139,27 @@ class GameViewModel : ViewModel() {
             timerManager.isGameOver.collect { timeout ->
                 if (timeout) {
                     _isGameOver.value = true
+                    _hintMove.value = null
+                    _queuedPreMove.value = null
                     val winner = if (_board.value.sideToMove == Side.WHITE) "Black" else "White"
-                    _gameOverMessage.value = "Time out! $winner wins."
+                    _gameOverMessage.value = "Time Out! $winner Wins."
                 }
             }
         }
     }
 
     private var lastTimeMinutes: Int = 0
+    private var lastTimeIncrementSeconds: Int = 0
     private var lastCustomFen: String? = null
 
     fun getLastTimeMinutes(): Int = lastTimeMinutes
 
+    fun getLastTimeIncrementSeconds(): Int = lastTimeIncrementSeconds
+
     fun startGame(
         mode: GameMode,
         timeMinutes: Int,
+        timeIncrementSeconds: Int = 0,
         playerColor: Side = Side.WHITE,
         customFen: String? = null,
         elo: Int = 3650,
@@ -169,12 +189,21 @@ class GameViewModel : ViewModel() {
         _nearbyNotice.value = null
         _isReplayMode.value = false
         _canResumeFromReplay.value = false
+        _isImportedPgnReplay.value = false
+        _isPlayPositionSession.value = false
+        playPositionReturnPly = 0
         _replayWhiteLabel.value = null
         _replayBlackLabel.value = null
         lastLoadedSavedGame = null
 
         val safeTimeMinutes = timeMinutes.coerceIn(0, 180)
+        val safeIncrementSeconds = if (safeTimeMinutes > 0) {
+            timeIncrementSeconds.coerceIn(0, TimeControls.MAX_INCREMENT_SECONDS)
+        } else {
+            0
+        }
         lastTimeMinutes = safeTimeMinutes
+        lastTimeIncrementSeconds = safeIncrementSeconds
         val safeCustomFen = customFen?.takeIf { FenValidator.isValid(it) }
         lastCustomFen = safeCustomFen
 
@@ -196,17 +225,31 @@ class GameViewModel : ViewModel() {
         cachedTargetsFen = null
 
         _isGameOver.value = false
+        _isPassAndPlayResigned.value = false
         _gameOverMessage.value = ""
         _hintMove.value = null
+        _queuedPreMove.value = null
 
-        timerManager.start(safeTimeMinutes)
+        timerManager.start(safeTimeMinutes, safeIncrementSeconds)
         timerManager.switchTurn(newBoard.sideToMove == Side.WHITE)
     }
 
     fun resetGame() {
+        val saved = lastLoadedSavedGame
+        if (_isPlayPositionSession.value && saved != null) {
+            val mode = _gameMode.value
+            val color = _playerSide.value
+            val elo = _engineElo.value
+            val returnPly = playPositionReturnPly
+            loadSavedGame(saved, replayOnly = true)
+            navigateToMove(returnPly)
+            playFromCurrentReplayPosition(mode = mode, playerColor = color, elo = elo)
+            return
+        }
         startGame(
             mode = _gameMode.value,
             timeMinutes = lastTimeMinutes,
+            timeIncrementSeconds = lastTimeIncrementSeconds,
             playerColor = _playerSide.value,
             customFen = lastCustomFen,
             elo = _engineElo.value,
@@ -221,11 +264,13 @@ class GameViewModel : ViewModel() {
     fun startNearbyRematch(
         newPlayerColor: Side,
         timeMinutes: Int = lastTimeMinutes,
+        timeIncrementSeconds: Int = lastTimeIncrementSeconds,
         allowHints: Boolean = _allowHints.value
     ) {
         startGame(
             mode = GameMode.NEARBY_TWO_PLAYER,
             timeMinutes = timeMinutes,
+            timeIncrementSeconds = timeIncrementSeconds,
             playerColor = newPlayerColor,
             allowHints = allowHints,
             localPlayerName = _localPlayerName.value,
@@ -235,6 +280,75 @@ class GameViewModel : ViewModel() {
 
     fun setHintMove(move: Move?) {
         _hintMove.value = move
+    }
+
+    fun setPreMove(move: Move?): Boolean {
+        if (move == null) {
+            _queuedPreMove.value = null
+            return true
+        }
+        val mode = _gameMode.value
+        if (!PreMoveHelper.isModeEligible(mode)) return false
+        if (_isReplayMode.value || _isGameOver.value) return false
+        if (mode == GameMode.NEARBY_TWO_PLAYER && _peerDisconnected.value) return false
+        if (_currentViewIndex.value != moves.size) return false
+        if (_board.value.sideToMove == _playerSide.value) return false
+        _queuedPreMove.value = move
+        return true
+    }
+
+    fun clearPreMove() {
+        _queuedPreMove.value = null
+    }
+
+    /**
+     * Consumes the currently queued pre-move (if any) and executes it immediately if it is
+     * legal in the current board position. If the opponent's move made it illegal (e.g., check,
+     * piece captured, path blocked), the pre-move is silently cancelled and `null` is returned.
+     */
+    fun tryExecuteQueuedPreMove(): Move? {
+        val pending = _queuedPreMove.value ?: return null
+        _queuedPreMove.value = null
+
+        val mode = _gameMode.value
+        if (!PreMoveHelper.isModeEligible(mode)) return null
+        if (_isReplayMode.value || _isGameOver.value) return null
+        if (mode == GameMode.NEARBY_TWO_PLAYER && _peerDisconnected.value) return null
+
+        val matched = PreMoveHelper.resolveLegalPreMove(_board.value, pending, _playerSide.value)
+            ?: return null
+
+        return if (makeMove(matched)) matched else null
+    }
+
+    /**
+     * Swaps sides with Stockfish at the exact currently viewed position in 1P mode.
+     * Returns the player's new side, or `null` if swapping is not applicable.
+     */
+    fun swapSidesWithEngine(): Side? {
+        if (_gameMode.value != GameMode.ONE_PLAYER || _isReplayMode.value || _isGameOver.value) {
+            return null
+        }
+        if (_currentViewIndex.value < moves.size) {
+            moves.subList(_currentViewIndex.value, moves.size).clear()
+            moveRecordList.subList(_currentViewIndex.value, moveRecordList.size).clear()
+            fens.subList(_currentViewIndex.value + 1, fens.size).clear()
+            val targetFen = fens.last()
+            val updatedBoard = Board().apply { runCatching { loadFromFen(targetFen) } }
+            _board.value = updatedBoard
+            _moveHistory.value = moves.toList()
+            _moveRecords.value = moveRecordList.toList()
+            _currentViewIndex.value = moves.size
+            _displayedBoard.value = updatedBoard.clone()
+            _displayedBoardFen.value = targetFen
+            cachedTargetsFen = null
+            timerManager.switchTurn(updatedBoard.sideToMove == Side.WHITE)
+        }
+        val newSide = _playerSide.value.flip()
+        _playerSide.value = newSide
+        _hintMove.value = null
+        _queuedPreMove.value = null
+        return newSide
     }
 
     fun makeMove(move: Move): Boolean {
@@ -281,10 +395,13 @@ class GameViewModel : ViewModel() {
             _displayedBoardFen.value = fens.last()
             cachedTargetsFen = null
             _hintMove.value = null
+            if (boardBefore.sideToMove == _playerSide.value) {
+                _queuedPreMove.value = null
+            }
             _pendingDrawOfferFromOpponent.value = false
             _drawOfferSent.value = false
 
-            timerManager.switchTurn(currentBoard.sideToMove == Side.WHITE)
+            timerManager.onMoveCompleted(boardBefore.sideToMove)
 
             checkGameOver(currentBoard)
             return true
@@ -334,9 +451,10 @@ class GameViewModel : ViewModel() {
         // Keep local player's clock authoritative and prevent opponent from inflating their own clock
         val currentWhite = timerManager.whiteTimeMs.value
         val currentBlack = timerManager.blackTimeMs.value
+        val incrementBudgetMs = lastTimeIncrementSeconds.toLong() * 1000L + 2_000L
         val localIsWhite = _playerSide.value == Side.WHITE
-        val safeWhiteTime = if (localIsWhite) currentWhite else whiteTimeMs.coerceIn(0L, currentWhite + 2_000L)
-        val safeBlackTime = if (!localIsWhite) currentBlack else blackTimeMs.coerceIn(0L, currentBlack + 2_000L)
+        val safeWhiteTime = if (localIsWhite) currentWhite else whiteTimeMs.coerceIn(0L, currentWhite + incrementBudgetMs)
+        val safeBlackTime = if (!localIsWhite) currentBlack else blackTimeMs.coerceIn(0L, currentBlack + incrementBudgetMs)
         timerManager.syncClock(
             whiteTimeMs = safeWhiteTime,
             blackTimeMs = safeBlackTime,
@@ -351,15 +469,40 @@ class GameViewModel : ViewModel() {
         if (_isGameOver.value) return
         val winner = if (_playerSide.value == Side.WHITE) "Black" else "White"
         _isGameOver.value = true
+        _queuedPreMove.value = null
         _gameOverMessage.value = "You resigned. $winner wins."
         _pendingDrawOfferFromOpponent.value = false
         _drawOfferSent.value = false
         timerManager.stop()
     }
 
+    fun resignPassAndPlayGame() {
+        if (_gameMode.value != GameMode.TWO_PLAYER || _isReplayMode.value || _isGameOver.value) return
+        val resigningSide = if (_board.value.sideToMove == Side.WHITE) "White" else "Black"
+        val winner = if (_board.value.sideToMove == Side.WHITE) "Black" else "White"
+        _isGameOver.value = true
+        _isPassAndPlayResigned.value = true
+        _gameOverMessage.value = "$resigningSide resigned. $winner wins."
+        _hintMove.value = null
+        _queuedPreMove.value = null
+        timerManager.stop()
+    }
+
+    fun resumePassAndPlayGame() {
+        if (!_isPassAndPlayResigned.value || _gameMode.value != GameMode.TWO_PLAYER) return
+        _isPassAndPlayResigned.value = false
+        _isGameOver.value = false
+        _gameOverMessage.value = ""
+        if (_currentViewIndex.value != moves.size) {
+            navigateToMove(moves.size)
+        }
+        timerManager.resume(isWhiteTurn = _board.value.sideToMove == Side.WHITE)
+    }
+
     fun onOpponentResigned() {
         if (_isGameOver.value) return
         _isGameOver.value = true
+        _queuedPreMove.value = null
         _gameOverMessage.value = "${_opponentName.value} resigned. You win!"
         _pendingDrawOfferFromOpponent.value = false
         _drawOfferSent.value = false
@@ -384,6 +527,7 @@ class GameViewModel : ViewModel() {
         _pendingDrawOfferFromOpponent.value = false
         _drawOfferSent.value = false
         _isGameOver.value = true
+        _queuedPreMove.value = null
         _gameOverMessage.value = "Draw agreed!"
         timerManager.stop()
     }
@@ -416,6 +560,7 @@ class GameViewModel : ViewModel() {
 
     fun onOpponentDisconnected(reason: String) {
         _peerDisconnected.value = true
+        _queuedPreMove.value = null
         _pendingDrawOfferFromOpponent.value = false
         _drawOfferSent.value = false
         _pendingRematchFromOpponent.value = false
@@ -491,6 +636,7 @@ class GameViewModel : ViewModel() {
             playerSide = _playerSide.value,
             engineElo = _engineElo.value,
             timeMinutes = lastTimeMinutes,
+            timeIncrementSeconds = lastTimeIncrementSeconds,
             whiteTimeMs = timerManager.whiteTimeMs.value,
             blackTimeMs = timerManager.blackTimeMs.value,
             initialFen = initialFen,
@@ -534,6 +680,7 @@ class GameViewModel : ViewModel() {
         startGame(
             mode = targetMode,
             timeMinutes = savedGame.timeMinutes,
+            timeIncrementSeconds = savedGame.timeIncrementSeconds,
             playerColor = savedGame.playerSide,
             customFen = customFen,
             elo = savedGame.engineElo,
@@ -578,6 +725,7 @@ class GameViewModel : ViewModel() {
         lastLoadedSavedGame = savedGame
         _isReplayMode.value = effectiveReplayOnly
         _canResumeFromReplay.value = effectiveReplayOnly && canResume && !_isGameOver.value
+        _isImportedPgnReplay.value = effectiveReplayOnly && savedGame.isImportedPgn
         if (effectiveReplayOnly) {
             _replayWhiteLabel.value = savedGame.whitePlayerName
             _replayBlackLabel.value = savedGame.blackPlayerName
@@ -589,6 +737,77 @@ class GameViewModel : ViewModel() {
         val saved = lastLoadedSavedGame ?: return false
         if (!_canResumeFromReplay.value) return false
         loadSavedGame(saved, replayOnly = false)
+        return true
+    }
+
+    /**
+     * Starts an active 1P vs Engine or 2P Pass & Play match directly from the currently viewed
+     * ply in Game Viewer without altering the saved/imported PGN record.
+     */
+    fun playFromCurrentReplayPosition(
+        mode: GameMode,
+        playerColor: Side = Side.WHITE,
+        elo: Int = 3650
+    ): Boolean {
+        if (!_isReplayMode.value) return false
+        val safeViewIdx = _currentViewIndex.value.coerceIn(0, moves.size)
+        val targetFen = fens.getOrNull(safeViewIdx) ?: return false
+        val targetBoard = Board().apply { runCatching { loadFromFen(targetFen) } }
+        if (targetBoard.isMated || targetBoard.isStaleMate || targetBoard.isDraw) return false
+
+        if (safeViewIdx < moves.size) {
+            moves.subList(safeViewIdx, moves.size).clear()
+            moveRecordList.subList(safeViewIdx, moveRecordList.size).clear()
+            fens.subList(safeViewIdx + 1, fens.size).clear()
+        }
+
+        val effectiveMode = if (mode == GameMode.ONE_PLAYER) GameMode.ONE_PLAYER else GameMode.TWO_PLAYER
+        _gameMode.value = effectiveMode
+        _playerSide.value = playerColor
+        _engineElo.value = elo.coerceIn(500, 3650)
+        _allowHints.value = true
+        _engineMaxThinkTimeMs.value = null
+        _pieceOrientationIn2P.value = BoardPieceOrientation.FACE_WHITE
+
+        _board.value = targetBoard
+        _moveHistory.value = moves.toList()
+        _moveRecords.value = moveRecordList.toList()
+        _currentViewIndex.value = moves.size
+        _displayedBoard.value = targetBoard.clone()
+        _displayedBoardFen.value = targetFen
+        cachedTargetsFen = null
+
+        _isGameOver.value = false
+        _isPassAndPlayResigned.value = false
+        _gameOverMessage.value = ""
+        val importedSource = lastLoadedSavedGame?.takeIf { it.isImportedPgn }
+        _hintMove.value = null
+        _queuedPreMove.value = null
+        _isReplayMode.value = false
+        _canResumeFromReplay.value = false
+        _isImportedPgnReplay.value = false
+        _isPlayPositionSession.value = true
+        playPositionReturnPly = safeViewIdx
+        _replayWhiteLabel.value = importedSource?.whitePlayerName
+        _replayBlackLabel.value = importedSource?.blackPlayerName
+
+        lastTimeMinutes = 0
+        lastTimeIncrementSeconds = 0
+        timerManager.start(0)
+        timerManager.stop()
+        return true
+    }
+
+    /**
+     * Exits an active Play Position analysis session and restores the original Game Viewer
+     * at the ply the user branched from.
+     */
+    fun returnToReplayViewer(): Boolean {
+        val saved = lastLoadedSavedGame ?: return false
+        if (!_isPlayPositionSession.value) return false
+        val returnPly = playPositionReturnPly
+        loadSavedGame(saved, replayOnly = true)
+        navigateToMove(returnPly)
         return true
     }
 
@@ -615,6 +834,7 @@ class GameViewModel : ViewModel() {
             _displayedBoardFen.value = fens.last()
             cachedTargetsFen = null
             _hintMove.value = null
+            _queuedPreMove.value = null
             
             timerManager.switchTurn(currentBoard.sideToMove == Side.WHITE)
             _isGameOver.value = false
@@ -649,6 +869,9 @@ class GameViewModel : ViewModel() {
         _displayedBoardFen.value = targetFen
         cachedTargetsFen = null
         _hintMove.value = null
+        if (safeIndex < moves.size) {
+            _queuedPreMove.value = null
+        }
     }
 
     fun getAllFens(): List<String> = fens.toList()
@@ -656,15 +879,18 @@ class GameViewModel : ViewModel() {
     private fun checkGameOver(board: Board) {
         if (board.isMated) {
             _isGameOver.value = true
+            _queuedPreMove.value = null
             val winner = if (board.sideToMove == Side.WHITE) "Black" else "White"
             _gameOverMessage.value = "Checkmate! $winner wins."
             timerManager.stop()
         } else if (board.isStaleMate) {
             _isGameOver.value = true
+            _queuedPreMove.value = null
             _gameOverMessage.value = "Stalemate! Draw."
             timerManager.stop()
         } else if (board.isDraw) {
             _isGameOver.value = true
+            _queuedPreMove.value = null
             _gameOverMessage.value = "Draw!"
             timerManager.stop()
         }
