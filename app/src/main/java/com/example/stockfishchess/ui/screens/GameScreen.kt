@@ -82,6 +82,7 @@ import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -89,6 +90,7 @@ import com.example.stockfishchess.engine.EngineEvaluation
 import com.example.stockfishchess.game.BoardPieceOrientation
 import com.example.stockfishchess.game.GameMode
 import com.example.stockfishchess.game.GameViewModel
+import com.example.stockfishchess.game.MaterialTracker
 import com.example.stockfishchess.game.MoveClassification
 import com.example.stockfishchess.game.MoveRecord
 import com.example.stockfishchess.ui.components.AppBackButtonRow
@@ -352,13 +354,21 @@ fun GameScreen(
         else -> true
     }
 
+    val materialState = remember(displayedBoardFen, moveRecords, currentViewIndex) {
+        MaterialTracker.compute(displayedBoard, moveRecords, currentViewIndex)
+    }
+
     val topTimeFlow = if (isFlipped) viewModel.timerManager.whiteTimeMs else viewModel.timerManager.blackTimeMs
     val topLabel = if (isFlipped) whiteLabel else blackLabel
     val topActive = !isGameOver && displayedBoard.sideToMove == (if (isFlipped) Side.WHITE else Side.BLACK)
+    val topCapturedPieces = if (isFlipped) materialState.capturedByWhite else materialState.capturedByBlack
+    val topMaterialAdvantage = if (isFlipped) materialState.whiteAdvantage else materialState.blackAdvantage
 
     val bottomTimeFlow = if (isFlipped) viewModel.timerManager.blackTimeMs else viewModel.timerManager.whiteTimeMs
     val bottomLabel = if (isFlipped) blackLabel else whiteLabel
     val bottomActive = !isGameOver && displayedBoard.sideToMove == (if (isFlipped) Side.BLACK else Side.WHITE)
+    val bottomCapturedPieces = if (isFlipped) materialState.capturedByBlack else materialState.capturedByWhite
+    val bottomMaterialAdvantage = if (isFlipped) materialState.blackAdvantage else materialState.whiteAdvantage
 
     val listState = rememberLazyListState()
     val movePairs = remember(moveRecords) {
@@ -545,7 +555,9 @@ fun GameScreen(
                         timeFlow = topTimeFlow,
                         label = topLabel,
                         isActive = !isReplayMode && topActive,
-                        showTimer = !isReplayMode
+                        showTimer = !isReplayMode,
+                        capturedPieces = topCapturedPieces,
+                        materialAdvantage = topMaterialAdvantage
                     )
 
                     if (gameMode == GameMode.ONE_PLAYER && showCpuUsage && !isReplayMode) {
@@ -576,7 +588,9 @@ fun GameScreen(
                         timeFlow = bottomTimeFlow,
                         label = bottomLabel,
                         isActive = !isReplayMode && bottomActive,
-                        showTimer = !isReplayMode
+                        showTimer = !isReplayMode,
+                        capturedPieces = bottomCapturedPieces,
+                        materialAdvantage = bottomMaterialAdvantage
                     )
 
                     Spacer(modifier = Modifier.height(8.dp))
@@ -714,7 +728,9 @@ fun GameScreen(
                         timeFlow = topTimeFlow,
                         label = topLabel,
                         isActive = !isReplayMode && topActive,
-                        showTimer = !isReplayMode
+                        showTimer = !isReplayMode,
+                        capturedPieces = topCapturedPieces,
+                        materialAdvantage = topMaterialAdvantage
                     )
 
                     if (gameMode == GameMode.ONE_PLAYER && showCpuUsage && !isReplayMode) {
@@ -770,7 +786,9 @@ fun GameScreen(
                         timeFlow = bottomTimeFlow,
                         label = bottomLabel,
                         isActive = !isReplayMode && bottomActive,
-                        showTimer = !isReplayMode
+                        showTimer = !isReplayMode,
+                        capturedPieces = bottomCapturedPieces,
+                        materialAdvantage = bottomMaterialAdvantage
                     )
 
                     Spacer(modifier = Modifier.height(10.dp))
@@ -1876,9 +1894,12 @@ fun TimerView(
     timeFlow: StateFlow<Long>,
     label: String,
     isActive: Boolean = false,
-    showTimer: Boolean = true
+    showTimer: Boolean = true,
+    capturedPieces: List<Piece> = emptyList(),
+    materialAdvantage: Int = 0
 ) {
     val colors = LocalAppColors.current
+    val showCapturedStrip = capturedPieces.isNotEmpty() || materialAdvantage > 0
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -1892,16 +1913,31 @@ fun TimerView(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 16.dp, vertical = if (showCapturedStrip) 8.dp else 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.textPrimary
-            )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = if (showTimer) 10.dp else 0.dp)
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (showCapturedStrip) {
+                    Spacer(modifier = Modifier.height(3.dp))
+                    CapturedPiecesStrip(
+                        capturedPieces = capturedPieces,
+                        materialAdvantage = materialAdvantage
+                    )
+                }
+            }
             if (showTimer) {
                 val wholeSecondsFlow = remember(timeFlow) {
                     timeFlow.map { (it / 1000L).coerceAtLeast(0L) }.distinctUntilChanged()
@@ -1919,6 +1955,71 @@ fun TimerView(
                     color = if (isActive) colors.accent else colors.textBody
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun CapturedPiecesStrip(
+    capturedPieces: List<Piece>,
+    materialAdvantage: Int
+) {
+    val colors = LocalAppColors.current
+    val groupedPieces = remember(capturedPieces) {
+        if (capturedPieces.isEmpty()) {
+            emptyList()
+        } else {
+            val groups = mutableListOf<List<Piece>>()
+            var currentGroup = mutableListOf<Piece>()
+            for (piece in capturedPieces) {
+                if (currentGroup.isEmpty() || currentGroup.first().pieceType == piece.pieceType) {
+                    currentGroup.add(piece)
+                } else {
+                    groups.add(currentGroup)
+                    currentGroup = mutableListOf(piece)
+                }
+            }
+            if (currentGroup.isNotEmpty()) groups.add(currentGroup)
+            groups
+        }
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        if (groupedPieces.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (colors.isDark) Color(0xFF93A8D6) else Color(0xFFDCE5F6))
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                groupedPieces.forEach { group ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy((-6).dp)
+                    ) {
+                        group.forEach { piece ->
+                            PieceView(
+                                piece = piece,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (materialAdvantage > 0) {
+            Text(
+                text = "+$materialAdvantage",
+                fontSize = 12.sp,
+                lineHeight = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = colors.accent
+            )
         }
     }
 }
