@@ -40,7 +40,7 @@ class TimerManager(private val scope: CoroutineScope) {
             return
         }
         _isUnlimited.value = false
-        val timeMs = timeMinutes * 60 * 1000L
+        val timeMs = timeMinutes.toLong().coerceIn(1L, 180L) * 60_000L
         _whiteTimeMs.value = timeMs
         _blackTimeMs.value = timeMs
 
@@ -57,6 +57,14 @@ class TimerManager(private val scope: CoroutineScope) {
                 _blackTimeMs.value = 0L
             }
         }
+    }
+
+    fun syncClock(whiteTimeMs: Long, blackTimeMs: Long, isWhiteTurn: Boolean) {
+        if (!_isUnlimited.value) {
+            _whiteTimeMs.value = whiteTimeMs.coerceAtLeast(0L)
+            _blackTimeMs.value = blackTimeMs.coerceAtLeast(0L)
+        }
+        switchTurn(isWhiteTurn)
     }
 
     fun stop() {

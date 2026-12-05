@@ -1,31 +1,43 @@
 package com.example.stockfishchess
 
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.lifecycle.lifecycleScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -33,43 +45,100 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
-import com.example.stockfishchess.engine.EngineUpdater
+import com.example.stockfishchess.engine.EngineEvaluation
 import com.example.stockfishchess.engine.StockfishEngine
 import com.example.stockfishchess.game.GameMode
 import com.example.stockfishchess.game.GameViewModel
+import com.example.stockfishchess.game.MoveClassification
+import com.example.stockfishchess.game.MoveClassifier
+import com.example.stockfishchess.game.SavedGamesRepository
+import com.example.stockfishchess.nearby.NearbyConnectionManager
+import com.example.stockfishchess.nearby.NearbyConnectionState
+import com.example.stockfishchess.nearby.NearbyMessage
+import com.example.stockfishchess.nearby.NearbyProtocol
 import com.example.stockfishchess.ui.screens.CustomSetupScreen
 import com.example.stockfishchess.ui.screens.GameScreen
 import com.example.stockfishchess.ui.screens.GameSetupScreen
+import com.example.stockfishchess.ui.screens.HostColorChoice
 import com.example.stockfishchess.ui.screens.MainMenuScreen
+import com.example.stockfishchess.ui.screens.NearbyLobbyScreen
+import com.example.stockfishchess.ui.screens.SavedGamesScreen
 import com.example.stockfishchess.ui.screens.SettingsScreen
 import com.example.stockfishchess.ui.theme.LocalAppColors
 import com.example.stockfishchess.ui.theme.StockfishChessTheme
+import com.example.stockfishchess.utils.PgnExporter
 import com.example.stockfishchess.utils.SettingsManager
 import com.example.stockfishchess.utils.ThemeMode
-import com.github.bhlangonijr.chesslib.Piece
 import com.github.bhlangonijr.chesslib.Side
 import com.github.bhlangonijr.chesslib.Square
-import com.github.bhlangonijr.chesslib.move.Move
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private val gameViewModel: GameViewModel by viewModels()
     private lateinit var stockfishEngine: StockfishEngine
-    private lateinit var engineUpdater: EngineUpdater
     private lateinit var settingsManager: SettingsManager
+    private lateinit var nearbyConnectionManager: NearbyConnectionManager
+    private lateinit var savedGamesRepository: SavedGamesRepository
+
+    private var pendingPgnContentToSave: String? = null
+    private val createPgnDocumentLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/x-chess-pgn")
+    ) { uri ->
+        val pgn = pendingPgnContentToSave
+        pendingPgnContentToSave = null
+        if (uri != null && pgn != null) {
+            lifecycleScope.launch {
+                val writeResult = withContext(Dispatchers.IO) {
+                    runCatching {
+                        contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(pgn.toByteArray(Charsets.UTF_8))
+                        }
+                    }
+                }
+                if (writeResult.isSuccess) {
+                    Toast.makeText(this@MainActivity, "PGN saved to Files", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this@MainActivity, "Could not save PGN file", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleSavePgnIntent(intent)
+    }
+
+    private fun handleSavePgnIntent(intent: Intent?) {
+        if (intent?.action == PgnExporter.ACTION_SAVE_PGN_TO_FILES) {
+            val token = intent.getStringExtra(PgnExporter.EXTRA_SAVE_TOKEN)
+            intent.action = null
+            intent.removeExtra(PgnExporter.EXTRA_SAVE_TOKEN)
+            val pendingSave = PgnExporter.consumePendingSave(token)
+            if (pendingSave != null) {
+                pendingPgnContentToSave = pendingSave.content
+                createPgnDocumentLauncher.launch(pendingSave.fileName)
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         stockfishEngine = StockfishEngine(this)
-        engineUpdater = EngineUpdater(this)
         settingsManager = SettingsManager(this)
+        nearbyConnectionManager = NearbyConnectionManager(this)
+        savedGamesRepository = SavedGamesRepository(this)
+        handleSavePgnIntent(intent)
 
         setContent {
             val hapticsEnabled by settingsManager.hapticsEnabledFlow.collectAsState(initial = true)
             val showCpuUsage by settingsManager.showCpuUsageFlow.collectAsState(initial = true)
             val themeMode by settingsManager.themeModeFlow.collectAsState(initial = ThemeMode.SYSTEM)
             val boardStyle by settingsManager.boardStyleFlow.collectAsState(initial = com.example.stockfishchess.utils.BoardStyle.GREEN)
+            val savedGames by savedGamesRepository.savedGames.collectAsState()
 
             val systemDark = isSystemInDarkTheme()
             val isDarkTheme = when (themeMode) {
@@ -78,7 +147,7 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.SYSTEM -> systemDark
             }
 
-            SideEffect {
+            LaunchedEffect(isDarkTheme) {
                 val barStyle = if (isDarkTheme) {
                     SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
                 } else {
@@ -88,6 +157,19 @@ class MainActivity : ComponentActivity() {
                     )
                 }
                 enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                        @Suppress("DEPRECATION")
+                        window.isStatusBarContrastEnforced = false
+                    }
+                    window.isNavigationBarContrastEnforced = false
+                }
+            }
+
+            // Pre-warm native Stockfish + NNUE off the main thread right after the first frame renders
+            LaunchedEffect(Unit) {
+                withFrameNanos { }
+                stockfishEngine.start()
             }
 
             StockfishChessTheme(darkTheme = isDarkTheme) {
@@ -98,6 +180,32 @@ class MainActivity : ComponentActivity() {
 
                 var isEngineThinking by remember { mutableStateOf(false) }
                 var searchToken by rememberSaveable { mutableIntStateOf(0) }
+
+                var nearbyTimeMinutes by rememberSaveable { mutableIntStateOf(10) }
+                var nearbyHostColor by rememberSaveable { mutableStateOf(HostColorChoice.WHITE) }
+                var nearbyAllowHints by rememberSaveable { mutableStateOf(false) }
+                val savedNearbyDisplayName by settingsManager.nearbyDisplayNameFlow.collectAsState(initial = null)
+                var nearbyPlayerName by rememberSaveable { mutableStateOf(Build.MODEL.ifBlank { "Player" }) }
+                var userEditedNearbyName by rememberSaveable { mutableStateOf(false) }
+
+                LaunchedEffect(savedNearbyDisplayName) {
+                    val persisted = savedNearbyDisplayName
+                    if (!userEditedNearbyName && !persisted.isNullOrBlank()) {
+                        nearbyPlayerName = persisted
+                    }
+                }
+
+                LaunchedEffect(nearbyPlayerName, userEditedNearbyName) {
+                    if (userEditedNearbyName) {
+                        kotlinx.coroutines.delay(300L)
+                        settingsManager.setNearbyDisplayName(nearbyPlayerName)
+                    }
+                }
+
+                val latestNearbyTimeMinutes by rememberUpdatedState(nearbyTimeMinutes)
+                val latestNearbyHostColor by rememberUpdatedState(nearbyHostColor)
+                val latestNearbyAllowHints by rememberUpdatedState(nearbyAllowHints)
+                val latestNearbyPlayerName by rememberUpdatedState(nearbyPlayerName)
 
                 fun playMoveFeedback() {
                     if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -137,7 +245,10 @@ class MainActivity : ComponentActivity() {
                 }
 
                 fun triggerEngineMoveIfNeeded() {
-                    if (gameViewModel.gameMode.value != GameMode.ONE_PLAYER || gameViewModel.isGameOver.value) {
+                    if (gameViewModel.isReplayMode.value ||
+                        gameViewModel.gameMode.value != GameMode.ONE_PLAYER ||
+                        gameViewModel.isGameOver.value
+                    ) {
                         return
                     }
                     val currentBoard = gameViewModel.board.value
@@ -169,12 +280,11 @@ class MainActivity : ComponentActivity() {
                                     }
 
                                     if (bestMoveStr != null &&
-                                        bestMoveStr.length >= 4 &&
                                         tokenAtLaunch == searchToken &&
                                         navController.currentDestination?.route == "game"
                                     ) {
-                                        val move = parseUciMove(bestMoveStr, currentBoard.sideToMove)
-                                        if (gameViewModel.makeMove(move)) {
+                                        val move = NearbyProtocol.parseUciMove(bestMoveStr, currentBoard.sideToMove)
+                                        if (move != null && gameViewModel.makeMove(move)) {
                                             playBoardMoveHaptic()
                                         }
                                     }
@@ -182,6 +292,170 @@ class MainActivity : ComponentActivity() {
                             } finally {
                                 if (tokenAtLaunch == searchToken) {
                                     isEngineThinking = false
+                                }
+                            }
+                        }
+                    }
+                }
+
+                LaunchedEffect(nearbyConnectionManager) {
+                    nearbyConnectionManager.state.collect { state ->
+                        when (state) {
+                            is NearbyConnectionState.Connected -> {
+                                if (state.isHost) {
+                                    val hostSide = latestNearbyHostColor.resolve()
+                                    val guestSide = if (hostSide == Side.WHITE) Side.BLACK else Side.WHITE
+                                    val hostName = latestNearbyPlayerName.trim().ifBlank { Build.MODEL.ifBlank { "Host" } }
+                                    val timeMinutes = latestNearbyTimeMinutes
+                                    val allowHints = latestNearbyAllowHints
+
+                                    nearbyConnectionManager.sendMessage(
+                                        NearbyMessage.StartGame(
+                                            timeMinutes = timeMinutes,
+                                            guestColor = guestSide,
+                                            hostName = hostName,
+                                            allowHints = allowHints
+                                        )
+                                    )
+                                    gameViewModel.startGame(
+                                        mode = GameMode.NEARBY_TWO_PLAYER,
+                                        timeMinutes = timeMinutes,
+                                        playerColor = hostSide,
+                                        allowHints = allowHints,
+                                        localPlayerName = hostName,
+                                        opponentName = state.peerName
+                                    )
+                                    if (navController.currentDestination?.route != "game") {
+                                        navController.navigate("game") {
+                                            popUpTo("nearby_lobby") { inclusive = true }
+                                        }
+                                    }
+                                }
+                            }
+
+                            is NearbyConnectionState.Disconnected -> {
+                                if (navController.currentDestination?.route == "game" &&
+                                    gameViewModel.gameMode.value == GameMode.NEARBY_TWO_PLAYER
+                                ) {
+                                    gameViewModel.onOpponentDisconnected(state.reason)
+                                }
+                            }
+
+                            else -> Unit
+                        }
+                    }
+                }
+
+                LaunchedEffect(nearbyConnectionManager) {
+                    nearbyConnectionManager.incomingMessages.collect { message ->
+                        val connState = nearbyConnectionManager.state.value as? NearbyConnectionState.Connected
+                            ?: return@collect
+                        when (message) {
+                            is NearbyMessage.StartGame -> {
+                                // Only guests waiting in the lobby can accept a StartGame message from the host
+                                if (connState.isHost || navController.currentDestination?.route != "nearby_lobby") {
+                                    return@collect
+                                }
+                                val localName = NearbyProtocol.sanitizePeerName(
+                                    latestNearbyPlayerName.ifBlank { Build.MODEL.ifBlank { "Player" } },
+                                    "Player"
+                                )
+                                gameViewModel.startGame(
+                                    mode = GameMode.NEARBY_TWO_PLAYER,
+                                    timeMinutes = message.timeMinutes,
+                                    playerColor = message.guestColor,
+                                    allowHints = message.allowHints,
+                                    localPlayerName = localName,
+                                    opponentName = message.hostName
+                                )
+                                navController.navigate("game") {
+                                    popUpTo("nearby_lobby") { inclusive = true }
+                                }
+                            }
+
+                            is NearbyMessage.MoveMade -> {
+                                if (gameViewModel.applyRemoteMove(
+                                        uci = message.uci,
+                                        expectedMoveNumber = message.moveNumber,
+                                        whiteTimeMs = message.whiteTimeMs,
+                                        blackTimeMs = message.blackTimeMs
+                                    )
+                                ) {
+                                    playBoardMoveHaptic()
+                                }
+                            }
+
+                            NearbyMessage.Resign -> {
+                                if (gameViewModel.gameMode.value == GameMode.NEARBY_TWO_PLAYER &&
+                                    !gameViewModel.isGameOver.value
+                                ) {
+                                    gameViewModel.onOpponentResigned()
+                                    playMoveFeedback()
+                                }
+                            }
+
+                            NearbyMessage.OfferDraw -> {
+                                if (gameViewModel.gameMode.value == GameMode.NEARBY_TWO_PLAYER &&
+                                    !gameViewModel.isGameOver.value
+                                ) {
+                                    gameViewModel.onDrawOfferReceived()
+                                    playMoveFeedback()
+                                }
+                            }
+
+                            NearbyMessage.AcceptDraw -> {
+                                if (gameViewModel.gameMode.value == GameMode.NEARBY_TWO_PLAYER &&
+                                    gameViewModel.drawOfferSent.value
+                                ) {
+                                    gameViewModel.onDrawAccepted()
+                                    playMoveFeedback()
+                                }
+                            }
+
+                            NearbyMessage.DeclineDraw -> {
+                                if (gameViewModel.gameMode.value == GameMode.NEARBY_TWO_PLAYER &&
+                                    gameViewModel.drawOfferSent.value
+                                ) {
+                                    gameViewModel.onDrawDeclined()
+                                }
+                            }
+
+                            NearbyMessage.RequestRematch -> {
+                                if (gameViewModel.gameMode.value == GameMode.NEARBY_TWO_PLAYER &&
+                                    gameViewModel.isGameOver.value
+                                ) {
+                                    gameViewModel.onRematchRequestedByOpponent()
+                                    playMoveFeedback()
+                                }
+                            }
+
+                            is NearbyMessage.AcceptRematch -> {
+                                if (gameViewModel.gameMode.value == GameMode.NEARBY_TWO_PLAYER &&
+                                    gameViewModel.isGameOver.value &&
+                                    gameViewModel.rematchRequested.value
+                                ) {
+                                    gameViewModel.startNearbyRematch(
+                                        newPlayerColor = message.guestColor,
+                                        timeMinutes = message.timeMinutes,
+                                        allowHints = message.allowHints
+                                    )
+                                    playMoveFeedback()
+                                }
+                            }
+
+                            NearbyMessage.DeclineRematch -> {
+                                if (gameViewModel.gameMode.value == GameMode.NEARBY_TWO_PLAYER &&
+                                    gameViewModel.rematchRequested.value
+                                ) {
+                                    gameViewModel.onRematchDeclined()
+                                }
+                            }
+
+                            NearbyMessage.Leave -> {
+                                if (gameViewModel.gameMode.value == GameMode.NEARBY_TWO_PLAYER) {
+                                    gameViewModel.onOpponentDisconnected(
+                                        "${gameViewModel.opponentName.value} left the match."
+                                    )
                                 }
                             }
                         }
@@ -200,7 +474,27 @@ class MainActivity : ComponentActivity() {
                         NavHost(
                             navController = navController,
                             startDestination = "main_menu",
-                            modifier = Modifier.padding(innerPadding)
+                            modifier = Modifier.padding(innerPadding),
+                            enterTransition = {
+                                fadeIn(animationSpec = tween(180, easing = FastOutSlowInEasing))
+                            },
+                            exitTransition = {
+                                fadeOut(animationSpec = tween(150, easing = FastOutSlowInEasing))
+                            },
+                            popEnterTransition = {
+                                fadeIn(animationSpec = tween(180, easing = FastOutSlowInEasing)) +
+                                    scaleIn(
+                                        initialScale = 0.96f,
+                                        animationSpec = tween(180, easing = FastOutSlowInEasing)
+                                    )
+                            },
+                            popExitTransition = {
+                                fadeOut(animationSpec = tween(150, easing = FastOutSlowInEasing)) +
+                                    scaleOut(
+                                        targetScale = 0.94f,
+                                        animationSpec = tween(150, easing = FastOutSlowInEasing)
+                                    )
+                            }
                         ) {
                             composable("main_menu") {
                                 MainMenuScreen(
@@ -212,6 +506,16 @@ class MainActivity : ComponentActivity() {
                                         playMoveFeedback()
                                         navController.navigate("game_setup/2p")
                                     },
+                                    onNearby2PClick = {
+                                        playMoveFeedback()
+                                        nearbyConnectionManager.clearError()
+                                        navController.navigate("nearby_lobby")
+                                    },
+                                    onLoadGameClick = {
+                                        playMoveFeedback()
+                                        savedGamesRepository.refresh()
+                                        navController.navigate("saved_games")
+                                    },
                                     onCustomSetupClick = {
                                         playMoveFeedback()
                                         navController.navigate("custom_setup")
@@ -219,6 +523,74 @@ class MainActivity : ComponentActivity() {
                                     onSettingsClick = {
                                         playMoveFeedback()
                                         navController.navigate("settings")
+                                    },
+                                    savedGamesCount = savedGames.size
+                                )
+                            }
+
+                            composable("saved_games") {
+                                SavedGamesScreen(
+                                    savedGames = savedGames,
+                                    onViewGame = { savedGame ->
+                                        searchToken++
+                                        stockfishEngine.stop()
+                                        isEngineThinking = false
+                                        gameViewModel.loadSavedGame(savedGame, replayOnly = true)
+                                        navController.navigate("game")
+                                    },
+                                    onResumeGame = { savedGame ->
+                                        searchToken++
+                                        stockfishEngine.stop()
+                                        isEngineThinking = false
+                                        gameViewModel.loadSavedGame(savedGame, replayOnly = false)
+                                        navController.navigate("game")
+                                        if (gameViewModel.gameMode.value == GameMode.ONE_PLAYER) {
+                                            triggerEngineMoveIfNeeded()
+                                        }
+                                    },
+                                    onImportPgnGame = { importedGame ->
+                                        searchToken++
+                                        stockfishEngine.stop()
+                                        isEngineThinking = false
+                                        savedGamesRepository.saveGame(importedGame)
+                                        gameViewModel.loadSavedGame(importedGame, replayOnly = true)
+                                        navController.navigate("game")
+                                    },
+                                    onExportPgn = { savedGame ->
+                                        scope.launch {
+                                            PgnExporter.exportAndLaunchShareSheet(
+                                                context = this@MainActivity,
+                                                suggestedTitle = savedGame.title,
+                                                pgnProvider = { savedGame.toStandardPgn() }
+                                            )
+                                        }
+                                    },
+                                    onDeleteGame = { savedGame ->
+                                        savedGamesRepository.deleteGame(savedGame.id)
+                                    },
+                                    onFeedback = { playMoveFeedback() },
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+
+                            composable("nearby_lobby") {
+                                NearbyLobbyScreen(
+                                    connectionManager = nearbyConnectionManager,
+                                    selectedTimeMinutes = nearbyTimeMinutes,
+                                    onTimeMinutesChange = { nearbyTimeMinutes = it },
+                                    selectedHostColor = nearbyHostColor,
+                                    onHostColorChange = { nearbyHostColor = it },
+                                    allowHints = nearbyAllowHints,
+                                    onAllowHintsChange = { nearbyAllowHints = it },
+                                    playerName = nearbyPlayerName,
+                                    onPlayerNameChange = {
+                                        userEditedNearbyName = true
+                                        nearbyPlayerName = it
+                                    },
+                                    onFeedback = { playMoveFeedback() },
+                                    onBack = {
+                                        nearbyConnectionManager.stopBrowsing()
+                                        navController.popBackStack()
                                     }
                                 )
                             }
@@ -230,6 +602,7 @@ class MainActivity : ComponentActivity() {
                                 GameSetupScreen(
                                     is1PMode = is1PMode,
                                     onFeedback = { playMoveFeedback() },
+                                    onBack = { navController.popBackStack() },
                                     onStartGame = { timeMinutes, playerColor, elo, pieceOrientation, allowHints, maxThinkTimeSeconds ->
                                         playMoveFeedback()
                                         val mode = if (is1PMode) GameMode.ONE_PLAYER else GameMode.TWO_PLAYER
@@ -253,6 +626,7 @@ class MainActivity : ComponentActivity() {
                             composable("custom_setup") {
                                 CustomSetupScreen(
                                     onFeedback = { playMoveFeedback() },
+                                    onBack = { navController.popBackStack() },
                                     onStartGame = { fen, playerColor, elo ->
                                         playMoveFeedback()
                                         gameViewModel.startGame(
@@ -269,33 +643,310 @@ class MainActivity : ComponentActivity() {
                             }
 
                             composable("game") {
+                                val isReplayMode by gameViewModel.isReplayMode.collectAsState()
+                                val displayedBoardFen by gameViewModel.displayedBoardFen.collectAsState()
+                                val currentViewIndex by gameViewModel.currentViewIndex.collectAsState()
+                                val moveHistory by gameViewModel.moveHistory.collectAsState()
+                                val latestViewIndex by rememberUpdatedState(currentViewIndex)
+
+                                var evalCache by remember { mutableStateOf<Map<String, EngineEvaluation>>(emptyMap()) }
+                                var moveClassifications by remember { mutableStateOf<Map<Int, MoveClassification>>(emptyMap()) }
+                                var isEvaluatingReplay by remember { mutableStateOf(false) }
+
+                                val replayEvaluation = if (isReplayMode) evalCache[displayedBoardFen] else null
+
+                                LaunchedEffect(isReplayMode, moveHistory) {
+                                    if (!isReplayMode) {
+                                        moveClassifications = emptyMap()
+                                        isEvaluatingReplay = false
+                                        return@LaunchedEffect
+                                    }
+
+                                    val fens = gameViewModel.getAllFens()
+                                    val movesSnapshot = moveHistory.toList()
+                                    if (fens.isEmpty()) return@LaunchedEffect
+
+                                    val initialFen = fens.firstOrNull()
+                                    val localCache = evalCache.toMutableMap()
+                                    val localClassifications = mutableMapOf<Int, MoveClassification>()
+                                    // Parse each FEN into a Board at most once, completely off the Main thread
+                                    val parsedBoards = arrayOfNulls<com.github.bhlangonijr.chesslib.Board>(fens.size)
+
+                                    fun boardAt(index: Int): com.github.bhlangonijr.chesslib.Board? {
+                                        if (index !in fens.indices) return null
+                                        parsedBoards[index]?.let { return it }
+                                        val loaded = runCatching {
+                                            com.github.bhlangonijr.chesslib.Board().apply { loadFromFen(fens[index]) }
+                                        }.getOrNull()
+                                        parsedBoards[index] = loaded
+                                        return loaded
+                                    }
+
+                                    val uciMoves = withContext(Dispatchers.Default) {
+                                        val ucis = movesSnapshot.map { NearbyProtocol.toUci(it) }
+                                        // 1. Tag opening book moves & terminal positions off the UI thread
+                                        for (ply in 1..movesSnapshot.size) {
+                                            if (MoveClassifier.isOpeningBookMove(initialFen, ucis.take(ply))) {
+                                                localClassifications[ply] = MoveClassification.BOOK
+                                            }
+                                        }
+                                        for (idx in fens.indices) {
+                                            val fen = fens[idx]
+                                            if (fen !in localCache) {
+                                                val b = boardAt(idx) ?: continue
+                                                if (b.isMated) {
+                                                    val whiteWon = b.sideToMove == Side.BLACK
+                                                    localCache[fen] = EngineEvaluation(
+                                                        isTerminalWhiteWin = whiteWon,
+                                                        isTerminalBlackWin = !whiteWon
+                                                    )
+                                                } else if (b.isStaleMate || b.isDraw) {
+                                                    localCache[fen] = EngineEvaluation(whiteCentipawns = 0)
+                                                }
+                                            }
+                                        }
+                                        ucis
+                                    }
+
+                                    fun classifyPlyOnBackground(ply: Int) {
+                                        if (ply !in 1..movesSnapshot.size) return
+                                        if (localClassifications[ply] == MoveClassification.BOOK) return
+                                        val beforeFen = fens.getOrNull(ply - 1) ?: return
+                                        val afterFen = fens.getOrNull(ply) ?: return
+                                        val evalBefore = localCache[beforeFen] ?: return
+                                        val evalAfter = localCache[afterFen] ?: return
+
+                                        val boardBefore = boardAt(ply - 1) ?: return
+                                        val boardAfter = boardAt(ply) ?: return
+                                        val classification = MoveClassifier.classify(
+                                            plyIndex = ply,
+                                            initialFen = initialFen,
+                                            uciMovesUpToPly = uciMoves.take(ply),
+                                            boardBefore = boardBefore,
+                                            boardAfter = boardAfter,
+                                            move = movesSnapshot[ply - 1],
+                                            evalBefore = evalBefore,
+                                            evalAfter = evalAfter
+                                        )
+                                        if (classification != null) {
+                                            localClassifications[ply] = classification
+                                        } else {
+                                            localClassifications.remove(ply)
+                                        }
+                                    }
+
+                                    // Classify any plies already available from cache off the UI thread
+                                    withContext(Dispatchers.Default) {
+                                        for (ply in 1..movesSnapshot.size) {
+                                            classifyPlyOnBackground(ply)
+                                        }
+                                    }
+                                    evalCache = localCache.toMap()
+                                    moveClassifications = localClassifications.toMap()
+
+                                    // 2. Priority-driven Stockfish analysis loop (viewed position first, then full game)
+                                    isEvaluatingReplay = true
+                                    try {
+                                        while (true) {
+                                            val viewIdx = latestViewIndex.coerceIn(0, fens.lastIndex)
+                                            val priorityIndices = buildList {
+                                                add(viewIdx)
+                                                if (viewIdx > 0) add(viewIdx - 1)
+                                                if (viewIdx < fens.lastIndex) add(viewIdx + 1)
+                                                for (i in 0..fens.lastIndex) add(i)
+                                            }
+                                            val nextIdx = priorityIndices.firstOrNull { idx ->
+                                                fens[idx] !in localCache
+                                            } ?: break
+
+                                            val fen = fens[nextIdx]
+                                            val eval = stockfishEngine.evaluatePosition(fen, maxThinkTimeMs = 160L)
+                                            if (eval != null) {
+                                                localCache[fen] = eval
+                                                withContext(Dispatchers.Default) {
+                                                    classifyPlyOnBackground(nextIdx)
+                                                    classifyPlyOnBackground(nextIdx + 1)
+                                                }
+                                                evalCache = localCache.toMap()
+                                                moveClassifications = localClassifications.toMap()
+                                            } else {
+                                                localCache[fen] = EngineEvaluation(whiteCentipawns = 0)
+                                            }
+                                        }
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        stockfishEngine.stop()
+                                        throw e
+                                    } finally {
+                                        isEvaluatingReplay = false
+                                    }
+                                }
+
                                 GameScreen(
                                     viewModel = gameViewModel,
                                     isEngineThinking = isEngineThinking,
+                                    replayEvaluation = replayEvaluation,
+                                    isEvaluatingReplay = isEvaluatingReplay && replayEvaluation == null,
+                                    moveClassifications = moveClassifications,
                                     showCpuUsage = showCpuUsage,
                                     boardStyle = boardStyle,
                                     onBackToMenu = {
                                         playMoveFeedback()
+                                        val wasReplay = gameViewModel.isReplayMode.value
                                         searchToken++
                                         stockfishEngine.stop()
                                         gameViewModel.timerManager.stop()
+                                        if (gameViewModel.gameMode.value == GameMode.NEARBY_TWO_PLAYER) {
+                                            nearbyConnectionManager.disconnect(notifyPeer = true)
+                                        }
                                         isEngineThinking = false
-                                        navController.popBackStack("main_menu", false)
+                                        if (wasReplay) {
+                                            navController.popBackStack()
+                                        } else {
+                                            navController.popBackStack("main_menu", false)
+                                        }
+                                    },
+                                    onResumeFromReplay = {
+                                        playMoveFeedback()
+                                        if (gameViewModel.resumeFromReplay()) {
+                                            if (gameViewModel.gameMode.value == GameMode.ONE_PLAYER) {
+                                                triggerEngineMoveIfNeeded()
+                                            }
+                                        }
+                                    },
+                                    onShowReplayBestMove = {
+                                        playMoveFeedback()
+                                        val currentBoard = gameViewModel.displayedBoard.value
+                                        val fen = currentBoard.fen
+                                        val cachedBestUci = evalCache[fen]?.bestMoveUci
+                                        if (cachedBestUci != null) {
+                                            val move = NearbyProtocol.parseUciMove(cachedBestUci, currentBoard.sideToMove)
+                                            if (move != null) {
+                                                gameViewModel.setHintMove(move)
+                                            }
+                                        } else {
+                                            scope.launch {
+                                                isEngineThinking = true
+                                                try {
+                                                    val eval = stockfishEngine.evaluatePosition(fen, maxThinkTimeMs = 350L)
+                                                    if (eval != null) {
+                                                        evalCache = evalCache + (fen to eval)
+                                                        val bestUci = eval.bestMoveUci
+                                                        if (bestUci != null && gameViewModel.displayedBoard.value.fen == fen) {
+                                                            val move = NearbyProtocol.parseUciMove(bestUci, currentBoard.sideToMove)
+                                                            if (move != null) {
+                                                                gameViewModel.setHintMove(move)
+                                                            }
+                                                        }
+                                                    }
+                                                } finally {
+                                                    isEngineThinking = false
+                                                }
+                                            }
+                                        }
                                     },
                                     onMoveMade = {
                                         playBoardMoveHaptic()
-                                        triggerEngineMoveIfNeeded()
+                                        if (gameViewModel.gameMode.value == GameMode.NEARBY_TWO_PLAYER) {
+                                            val history = gameViewModel.moveHistory.value
+                                            val lastMove = history.lastOrNull()
+                                            if (lastMove != null) {
+                                                nearbyConnectionManager.sendMessage(
+                                                    NearbyMessage.MoveMade(
+                                                        uci = NearbyProtocol.toUci(lastMove),
+                                                        moveNumber = history.size,
+                                                        whiteTimeMs = gameViewModel.timerManager.whiteTimeMs.value,
+                                                        blackTimeMs = gameViewModel.timerManager.blackTimeMs.value
+                                                    )
+                                                )
+                                            }
+                                        } else {
+                                            triggerEngineMoveIfNeeded()
+                                        }
                                     },
                                     onNavigationOrUndo = {
                                         playMoveFeedback()
                                     },
                                     onResignConfirmed = {
+                                        playMoveFeedback()
+                                        if (gameViewModel.gameMode.value == GameMode.NEARBY_TWO_PLAYER) {
+                                            nearbyConnectionManager.sendMessage(NearbyMessage.Resign)
+                                            gameViewModel.resignNearbyGame()
+                                        } else {
+                                            searchToken++
+                                            stockfishEngine.stop()
+                                            isEngineThinking = false
+                                            gameViewModel.resetGame()
+                                            triggerEngineMoveIfNeeded()
+                                        }
+                                    },
+                                    onNewGame = {
+                                        playMoveFeedback()
                                         searchToken++
                                         stockfishEngine.stop()
                                         isEngineThinking = false
                                         gameViewModel.resetGame()
-                                        playMoveFeedback()
                                         triggerEngineMoveIfNeeded()
+                                    },
+                                    onSaveGame = { title ->
+                                        playMoveFeedback()
+                                        val snapshot = gameViewModel.createSavedGameSnapshot(title)
+                                        savedGamesRepository.saveGame(snapshot)
+                                    },
+                                    onExportPgn = {
+                                        val title = gameViewModel.buildDefaultSaveTitle()
+                                        scope.launch {
+                                            PgnExporter.exportAndLaunchShareSheet(
+                                                context = this@MainActivity,
+                                                suggestedTitle = title,
+                                                pgnProvider = { gameViewModel.exportCurrentGamePgn() }
+                                            )
+                                        }
+                                    },
+                                    onOfferDraw = {
+                                        playMoveFeedback()
+                                        if (nearbyConnectionManager.sendMessage(NearbyMessage.OfferDraw)) {
+                                            gameViewModel.onDrawOfferSent()
+                                        }
+                                    },
+                                    onAcceptDraw = {
+                                        playMoveFeedback()
+                                        nearbyConnectionManager.sendMessage(NearbyMessage.AcceptDraw)
+                                        gameViewModel.onDrawAccepted()
+                                    },
+                                    onDeclineDraw = {
+                                        playMoveFeedback()
+                                        nearbyConnectionManager.sendMessage(NearbyMessage.DeclineDraw)
+                                        gameViewModel.dismissIncomingDrawOffer()
+                                    },
+                                    onRequestRematch = {
+                                        playMoveFeedback()
+                                        if (nearbyConnectionManager.sendMessage(NearbyMessage.RequestRematch)) {
+                                            gameViewModel.onRematchRequestedByLocal()
+                                        }
+                                    },
+                                    onAcceptRematch = {
+                                        playMoveFeedback()
+                                        val myNewColor = if (gameViewModel.playerSide.value == Side.WHITE) Side.BLACK else Side.WHITE
+                                        val opponentNewColor = if (myNewColor == Side.WHITE) Side.BLACK else Side.WHITE
+                                        val timeMinutes = gameViewModel.getLastTimeMinutes()
+                                        val allowHints = gameViewModel.allowHints.value
+                                        nearbyConnectionManager.sendMessage(
+                                            NearbyMessage.AcceptRematch(
+                                                guestColor = opponentNewColor,
+                                                timeMinutes = timeMinutes,
+                                                allowHints = allowHints
+                                            )
+                                        )
+                                        gameViewModel.startNearbyRematch(
+                                            newPlayerColor = myNewColor,
+                                            timeMinutes = timeMinutes,
+                                            allowHints = allowHints
+                                        )
+                                    },
+                                    onDeclineRematch = {
+                                        playMoveFeedback()
+                                        nearbyConnectionManager.sendMessage(NearbyMessage.DeclineRematch)
+                                        gameViewModel.dismissIncomingRematch()
                                     },
                                     onHintRequested = {
                                         playMoveFeedback()
@@ -309,9 +960,11 @@ class MainActivity : ComponentActivity() {
                                                     isUnlimited = true,
                                                     maxThinkTimeMs = 1000L
                                                 )
-                                                if (bestMoveStr != null && bestMoveStr.length >= 4) {
-                                                    val move = parseUciMove(bestMoveStr, gameViewModel.board.value.sideToMove)
-                                                    gameViewModel.setHintMove(move)
+                                                if (bestMoveStr != null) {
+                                                    val move = NearbyProtocol.parseUciMove(bestMoveStr, gameViewModel.board.value.sideToMove)
+                                                    if (move != null) {
+                                                        gameViewModel.setHintMove(move)
+                                                    }
                                                 }
                                             }
                                             isEngineThinking = false
@@ -329,10 +982,12 @@ class MainActivity : ComponentActivity() {
                                     onSaveSettings = { newHaptics, newCpu, newTheme, newBoard ->
                                         playMoveFeedback()
                                         scope.launch {
-                                            settingsManager.setHapticsEnabled(newHaptics)
-                                            settingsManager.setShowCpuUsage(newCpu)
-                                            settingsManager.setThemeMode(newTheme)
-                                            settingsManager.setBoardStyle(newBoard)
+                                            settingsManager.updateAll(
+                                                hapticsEnabled = newHaptics,
+                                                showCpuUsage = newCpu,
+                                                themeMode = newTheme,
+                                                boardStyle = newBoard
+                                            )
                                         }
                                     },
                                     onBack = {
@@ -348,26 +1003,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun parseUciMove(uci: String, side: Side): Move {
-        val fromSq = Square.valueOf(uci.substring(0, 2).uppercase())
-        val toSq = Square.valueOf(uci.substring(2, 4).uppercase())
-        if (uci.length > 4) {
-            val promo = when (uci[4].lowercaseChar()) {
-                'q' -> if (side == Side.WHITE) Piece.WHITE_QUEEN else Piece.BLACK_QUEEN
-                'r' -> if (side == Side.WHITE) Piece.WHITE_ROOK else Piece.BLACK_ROOK
-                'b' -> if (side == Side.WHITE) Piece.WHITE_BISHOP else Piece.BLACK_BISHOP
-                'n' -> if (side == Side.WHITE) Piece.WHITE_KNIGHT else Piece.BLACK_KNIGHT
-                else -> Piece.NONE
-            }
-            if (promo != Piece.NONE) {
-                return Move(fromSq, toSq, promo)
-            }
-        }
-        return Move(fromSq, toSq)
-    }
-
     override fun onDestroy() {
         super.onDestroy()
+        nearbyConnectionManager.disconnect(notifyPeer = true)
         stockfishEngine.destroy()
     }
 }

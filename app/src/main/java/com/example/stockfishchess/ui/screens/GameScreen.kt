@@ -4,6 +4,7 @@ import android.os.Process
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -11,6 +12,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -37,40 +39,62 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.stockfishchess.engine.EngineEvaluation
 import com.example.stockfishchess.game.BoardPieceOrientation
 import com.example.stockfishchess.game.GameMode
 import com.example.stockfishchess.game.GameViewModel
+import com.example.stockfishchess.game.MoveClassification
+import com.example.stockfishchess.game.MoveRecord
+import com.example.stockfishchess.ui.components.AppBackButtonRow
 import com.example.stockfishchess.ui.components.ChessBoard
+import com.example.stockfishchess.ui.components.MoveClassificationBadge
+import com.example.stockfishchess.ui.components.PieceView
 import com.example.stockfishchess.ui.theme.LocalAppColors
 import com.github.bhlangonijr.chesslib.Piece
 import com.github.bhlangonijr.chesslib.Rank
@@ -78,63 +102,224 @@ import com.github.bhlangonijr.chesslib.Side
 import com.github.bhlangonijr.chesslib.Square
 import com.github.bhlangonijr.chesslib.move.Move
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
+
+private val MoreVertIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "MoreVert",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(fill = SolidColor(Color.White)) {
+            moveTo(12f, 8f)
+            curveTo(13.1f, 8f, 14f, 7.1f, 14f, 6f)
+            curveTo(14f, 4.9f, 13.1f, 4f, 12f, 4f)
+            curveTo(10.9f, 4f, 10f, 4.9f, 10f, 6f)
+            curveTo(10f, 7.1f, 10.9f, 8f, 12f, 8f)
+            close()
+            moveTo(12f, 10f)
+            curveTo(10.9f, 10f, 10f, 10.9f, 10f, 12f)
+            curveTo(10f, 13.1f, 10.9f, 14f, 12f, 14f)
+            curveTo(13.1f, 14f, 14f, 13.1f, 14f, 12f)
+            curveTo(14f, 10.9f, 13.1f, 10f, 12f, 10f)
+            close()
+            moveTo(12f, 16f)
+            curveTo(10.9f, 16f, 10f, 16.9f, 10f, 18f)
+            curveTo(10f, 19.1f, 10.9f, 20f, 12f, 20f)
+            curveTo(13.1f, 20f, 14f, 19.1f, 14f, 18f)
+            curveTo(14f, 16.9f, 13.1f, 16f, 12f, 16f)
+            close()
+        }
+    }.build()
+}
+
+private val SaveMenuIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "SaveMenu",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(fill = SolidColor(Color.White)) {
+            moveTo(17f, 3f)
+            horizontalLineTo(5f)
+            curveTo(3.89f, 3f, 3f, 3.9f, 3f, 5f)
+            verticalLineTo(19f)
+            curveTo(3f, 20.1f, 3.89f, 21f, 5f, 21f)
+            horizontalLineTo(19f)
+            curveTo(20.1f, 21f, 21f, 20.1f, 21f, 19f)
+            verticalLineTo(7f)
+            lineTo(17f, 3f)
+            close()
+            moveTo(12f, 19f)
+            curveTo(10.34f, 19f, 9f, 17.66f, 9f, 16f)
+            curveTo(9f, 14.34f, 10.34f, 13f, 12f, 13f)
+            curveTo(13.66f, 13f, 15f, 14.34f, 15f, 16f)
+            curveTo(15f, 17.66f, 13.66f, 19f, 12f, 19f)
+            close()
+            moveTo(15f, 9f)
+            horizontalLineTo(5f)
+            verticalLineTo(5f)
+            horizontalLineTo(15f)
+            verticalLineTo(9f)
+            close()
+        }
+    }.build()
+}
+
+private val ExportShareMenuIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "ExportShareMenu",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(fill = SolidColor(Color.White)) {
+            moveTo(18f, 16.08f)
+            curveTo(17.24f, 16.08f, 16.56f, 16.38f, 16.04f, 16.85f)
+            lineTo(8.91f, 12.7f)
+            curveTo(8.96f, 12.47f, 9f, 12.24f, 9f, 12f)
+            curveTo(9f, 11.76f, 8.96f, 11.53f, 8.91f, 11.3f)
+            lineTo(15.96f, 7.19f)
+            curveTo(16.5f, 7.69f, 17.21f, 8f, 18f, 8f)
+            curveTo(19.66f, 8f, 21f, 6.66f, 21f, 5f)
+            curveTo(21f, 3.34f, 19.66f, 2f, 18f, 2f)
+            curveTo(16.34f, 2f, 15f, 3.34f, 15f, 5f)
+            curveTo(15f, 5.24f, 15.04f, 5.47f, 15.09f, 5.7f)
+            lineTo(8.04f, 9.81f)
+            curveTo(7.5f, 9.31f, 6.79f, 9f, 6f, 9f)
+            curveTo(4.34f, 9f, 3f, 10.34f, 3f, 12f)
+            curveTo(3f, 13.66f, 4.34f, 15f, 6f, 15f)
+            curveTo(6.79f, 15f, 7.5f, 14.69f, 8.04f, 14.19f)
+            lineTo(15.16f, 18.35f)
+            curveTo(15.11f, 18.56f, 15.08f, 18.78f, 15.08f, 19f)
+            curveTo(15.08f, 20.61f, 16.39f, 21.92f, 18f, 21.92f)
+            curveTo(19.61f, 21.92f, 20.92f, 20.61f, 20.92f, 19f)
+            curveTo(20.92f, 17.39f, 19.61f, 16.08f, 18f, 16.08f)
+            close()
+        }
+    }.build()
+}
 
 @Composable
 fun GameScreen(
     viewModel: GameViewModel,
     isEngineThinking: Boolean = false,
+    replayEvaluation: EngineEvaluation? = null,
+    isEvaluatingReplay: Boolean = false,
+    moveClassifications: Map<Int, MoveClassification> = emptyMap(),
     showCpuUsage: Boolean = true,
     boardStyle: com.example.stockfishchess.utils.BoardStyle = com.example.stockfishchess.utils.BoardStyle.GREEN,
     onBackToMenu: () -> Unit,
     onMoveMade: () -> Unit,
     onNavigationOrUndo: () -> Unit = {},
     onResignConfirmed: () -> Unit = {},
-    onHintRequested: () -> Unit = {}
+    onNewGame: () -> Unit = {},
+    onResumeFromReplay: () -> Unit = {},
+    onShowReplayBestMove: () -> Unit = {},
+    onSaveGame: (title: String) -> Unit = {},
+    onExportPgn: () -> Unit = {},
+    onHintRequested: () -> Unit = {},
+    onOfferDraw: () -> Unit = {},
+    onAcceptDraw: () -> Unit = {},
+    onDeclineDraw: () -> Unit = {},
+    onRequestRematch: () -> Unit = {},
+    onAcceptRematch: () -> Unit = {},
+    onDeclineRematch: () -> Unit = {}
 ) {
     val colors = LocalAppColors.current
-    val whiteTime by viewModel.timerManager.whiteTimeMs.collectAsState()
-    val blackTime by viewModel.timerManager.blackTimeMs.collectAsState()
     val isGameOver by viewModel.isGameOver.collectAsState()
     val gameOverMessage by viewModel.gameOverMessage.collectAsState()
     val gameMode by viewModel.gameMode.collectAsState()
     val playerSide by viewModel.playerSide.collectAsState()
 
     val displayedBoard by viewModel.displayedBoard.collectAsState()
+    val displayedBoardFen by viewModel.displayedBoardFen.collectAsState()
     val moveHistory by viewModel.moveHistory.collectAsState()
+    val moveRecords by viewModel.moveRecords.collectAsState()
     val currentViewIndex by viewModel.currentViewIndex.collectAsState()
     val pieceOrientationIn2P by viewModel.pieceOrientationIn2P.collectAsState()
     val hintMove by viewModel.hintMove.collectAsState()
     val allowHints by viewModel.allowHints.collectAsState()
 
+    val localPlayerName by viewModel.localPlayerName.collectAsState()
+    val opponentName by viewModel.opponentName.collectAsState()
+    val peerDisconnected by viewModel.peerDisconnected.collectAsState()
+    val pendingDrawOfferFromOpponent by viewModel.pendingDrawOfferFromOpponent.collectAsState()
+    val drawOfferSent by viewModel.drawOfferSent.collectAsState()
+    val pendingRematchFromOpponent by viewModel.pendingRematchFromOpponent.collectAsState()
+    val rematchRequested by viewModel.rematchRequested.collectAsState()
+    val nearbyNotice by viewModel.nearbyNotice.collectAsState()
+    val isReplayMode by viewModel.isReplayMode.collectAsState()
+    val canResumeFromReplay by viewModel.canResumeFromReplay.collectAsState()
+    val replayWhiteLabel by viewModel.replayWhiteLabel.collectAsState()
+    val replayBlackLabel by viewModel.replayBlackLabel.collectAsState()
+
+    val isNearbyMode = gameMode == GameMode.NEARBY_TWO_PLAYER
+
     var selectedSquare by rememberSaveable { mutableStateOf<Square?>(null) }
     var showExitConfirmationDialog by rememberSaveable { mutableStateOf(false) }
     var showResignConfirmationDialog by rememberSaveable { mutableStateOf(false) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    var showSaveDialog by rememberSaveable { mutableStateOf(false) }
+    var saveTitleInput by rememberSaveable { mutableStateOf("") }
+    val coroutineScope = rememberCoroutineScope()
 
-    val defaultFlipped = gameMode == GameMode.ONE_PLAYER && playerSide == Side.BLACK
+    val defaultFlipped = (gameMode == GameMode.ONE_PLAYER || isNearbyMode) && playerSide == Side.BLACK
     var isFlipped by rememberSaveable(defaultFlipped) { mutableStateOf(defaultFlipped) }
 
     val isCheckmate = isGameOver && gameOverMessage.startsWith("Checkmate")
+    val isStalemate = isGameOver && gameOverMessage.startsWith("Stalemate")
+    val isOpponentResignedWin = isNearbyMode && isGameOver && gameOverMessage.contains("resigned. You win!")
+    val shouldCelebrateWin = (isCheckmate || isOpponentResignedWin) && !isReplayMode
     val snackbarHostState = remember { SnackbarHostState() }
 
-    LaunchedEffect(isCheckmate, gameOverMessage) {
-        if (isCheckmate) {
-            val result = snackbarHostState.showSnackbar(
+    LaunchedEffect(shouldCelebrateWin, gameOverMessage) {
+        if (shouldCelebrateWin) {
+            snackbarHostState.showSnackbar(
                 message = "🎉 $gameOverMessage",
-                actionLabel = "Menu",
                 duration = SnackbarDuration.Long
             )
-            if (result == SnackbarResult.ActionPerformed) {
-                onBackToMenu()
-            }
-        } else {
+        } else if (nearbyNotice == null) {
             snackbarHostState.currentSnackbarData?.dismiss()
         }
     }
 
-    BackHandler(enabled = !isGameOver) {
-        showExitConfirmationDialog = true
+    LaunchedEffect(nearbyNotice) {
+        val notice = nearbyNotice
+        if (notice != null) {
+            snackbarHostState.showSnackbar(
+                message = notice,
+                duration = SnackbarDuration.Short
+            )
+            viewModel.clearNearbyNotice()
+        }
+    }
+
+    val handleBackClick: () -> Unit = {
+        onNavigationOrUndo()
+        if (isGameOver || isReplayMode) {
+            onBackToMenu()
+        } else {
+            showExitConfirmationDialog = true
+        }
+    }
+
+    BackHandler(enabled = true) {
+        if (isGameOver || isReplayMode) {
+            onBackToMenu()
+        } else {
+            showExitConfirmationDialog = true
+        }
     }
 
     val engineElo by viewModel.engineElo.collectAsState()
@@ -143,53 +328,95 @@ fun GameScreen(
     } else {
         "Engine (${formatStrengthLabel(engineElo)})"
     }
-    val blackLabel = if (gameMode == GameMode.ONE_PLAYER && playerSide == Side.WHITE) engineTitle else "Black"
-    val whiteLabel = if (gameMode == GameMode.ONE_PLAYER && playerSide == Side.BLACK) engineTitle else "White"
-    val isPlayersTurn = gameMode != GameMode.ONE_PLAYER || displayedBoard.sideToMove == playerSide
+    val blackLabel = when {
+        isReplayMode && replayBlackLabel != null -> replayBlackLabel!!
+        gameMode == GameMode.ONE_PLAYER && playerSide == Side.WHITE -> engineTitle
+        isNearbyMode && playerSide == Side.BLACK -> "$localPlayerName (Black)"
+        isNearbyMode -> "$opponentName (Black)"
+        else -> "Black"
+    }
+    val whiteLabel = when {
+        isReplayMode && replayWhiteLabel != null -> replayWhiteLabel!!
+        gameMode == GameMode.ONE_PLAYER && playerSide == Side.BLACK -> engineTitle
+        isNearbyMode && playerSide == Side.WHITE -> "$localPlayerName (White)"
+        isNearbyMode -> "$opponentName (White)"
+        else -> "White"
+    }
+    val isPlayersTurn = when {
+        isReplayMode -> false
+        gameMode == GameMode.ONE_PLAYER -> displayedBoard.sideToMove == playerSide
+        gameMode == GameMode.NEARBY_TWO_PLAYER -> displayedBoard.sideToMove == playerSide &&
+            currentViewIndex == moveHistory.size &&
+            !isGameOver &&
+            !peerDisconnected
+        else -> true
+    }
+
+    val topTimeFlow = if (isFlipped) viewModel.timerManager.whiteTimeMs else viewModel.timerManager.blackTimeMs
+    val topLabel = if (isFlipped) whiteLabel else blackLabel
+    val topActive = !isGameOver && displayedBoard.sideToMove == (if (isFlipped) Side.WHITE else Side.BLACK)
+
+    val bottomTimeFlow = if (isFlipped) viewModel.timerManager.blackTimeMs else viewModel.timerManager.whiteTimeMs
+    val bottomLabel = if (isFlipped) blackLabel else whiteLabel
+    val bottomActive = !isGameOver && displayedBoard.sideToMove == (if (isFlipped) Side.BLACK else Side.WHITE)
 
     val listState = rememberLazyListState()
-    val movePairs = moveHistory.chunked(2)
-
-    val cpuCores = remember { Runtime.getRuntime().availableProcessors().coerceAtLeast(1) }
-    var cpuUsageFraction by remember { mutableFloatStateOf(0f) }
-    val animatedCpuFraction by animateFloatAsState(
-        targetValue = cpuUsageFraction,
-        animationSpec = tween(durationMillis = 220),
-        label = "cpuUsage"
-    )
-
-    LaunchedEffect(gameMode, showCpuUsage) {
-        if (gameMode == GameMode.ONE_PLAYER && showCpuUsage) {
-            var prevCpuMs = Process.getElapsedCpuTime()
-            var prevWallMs = SystemClock.elapsedRealtime()
-            while (true) {
-                delay(250L)
-                val nowCpuMs = Process.getElapsedCpuTime()
-                val nowWallMs = SystemClock.elapsedRealtime()
-                val deltaCpu = (nowCpuMs - prevCpuMs).coerceAtLeast(0L)
-                val deltaWall = (nowWallMs - prevWallMs).coerceAtLeast(1L)
-                cpuUsageFraction = (deltaCpu.toFloat() / (deltaWall * cpuCores)).coerceIn(0f, 1f)
-                prevCpuMs = nowCpuMs
-                prevWallMs = nowWallMs
-            }
-        } else {
-            cpuUsageFraction = 0f
-        }
+    val movePairs = remember(moveRecords) {
+        moveRecords.chunked(2)
     }
 
-    LaunchedEffect(movePairs.size) {
+    LaunchedEffect(movePairs.size, currentViewIndex) {
         if (movePairs.isNotEmpty()) {
-            listState.animateScrollToItem(movePairs.lastIndex)
+            val targetRow = if (currentViewIndex <= 0) 0 else ((currentViewIndex - 1) / 2).coerceIn(0, movePairs.lastIndex)
+            listState.animateScrollToItem(targetRow)
         }
     }
 
-    val isInCheck = remember(displayedBoard.fen) {
+    val currentMoveClassification = if (isReplayMode && currentViewIndex > 0) {
+        moveClassifications[currentViewIndex]
+    } else {
+        null
+    }
+
+    val displayedBestMoveSan = remember(hintMove, displayedBoardFen, isReplayMode) {
+        val hm = hintMove
+        if (isReplayMode && hm != null) {
+            runCatching {
+                val before = displayedBoard.clone()
+                val legal = com.github.bhlangonijr.chesslib.move.MoveGenerator.generateLegalMoves(before)
+                if (legal.contains(hm)) {
+                    val after = before.clone().apply { doMove(hm) }
+                    com.example.stockfishchess.game.PgnFormatter.formatMove(before, hm, legal, after).san
+                } else {
+                    hm.toString()
+                }
+            }.getOrElse { hm.toString() }
+        } else {
+            null
+        }
+    }
+
+    val isDisplayedPositionTerminal = remember(displayedBoardFen) {
+        displayedBoard.isMated || displayedBoard.isStaleMate || displayedBoard.isDraw
+    }
+
+    val isInCheck = remember(displayedBoardFen) {
         displayedBoard.getKingSquare(displayedBoard.sideToMove) != Square.NONE &&
             displayedBoard.isKingAttacked
     }
     val statusText = when {
+        isReplayMode && displayedBestMoveSan != null -> "Best move: $displayedBestMoveSan"
+        isReplayMode && isGameOver && currentViewIndex == moveHistory.size -> "Viewer • $gameOverMessage"
+        isReplayMode && currentMoveClassification != null -> "Viewer • Move $currentViewIndex/${moveHistory.size} • ${currentMoveClassification.label}"
+        isReplayMode -> "Viewer • Move $currentViewIndex/${moveHistory.size}"
         isCheckmate -> gameOverMessage
+        isStalemate -> gameOverMessage
+        isNearbyMode && peerDisconnected -> gameOverMessage.ifBlank { "$opponentName disconnected" }
+        isNearbyMode && isGameOver -> gameOverMessage
         isEngineThinking -> "Engine is thinking..."
+        isNearbyMode && currentViewIndex < moveHistory.size -> "Viewing move $currentViewIndex/${moveHistory.size} • Tap >| to resume"
+        isNearbyMode && displayedBoard.sideToMove == playerSide -> if (isInCheck) "Your turn • Check!" else "Your turn"
+        isNearbyMode -> if (isInCheck) "$opponentName's turn • Check!" else "Waiting for $opponentName..."
         isInCheck && !isGameOver -> "${displayedBoard.sideToMove.name.lowercase().replaceFirstChar { it.uppercase() }} to move • Check!"
         else -> "${displayedBoard.sideToMove.name.lowercase().replaceFirstChar { it.uppercase() }} to move"
     }
@@ -236,7 +463,6 @@ fun GameScreen(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.backgroundBrush)
     ) {
         val availableWidth = maxWidth
         val availableHeight = maxHeight
@@ -261,13 +487,16 @@ fun GameScreen(
                 ) {
                     ChessBoard(
                         board = displayedBoard,
+                        boardFen = displayedBoardFen,
                         selectedSquare = selectedSquare,
                         lastMove = lastMove,
                         hintMove = hintMove,
                         moveIndex = currentViewIndex,
+                        moveClassification = currentMoveClassification,
                         legalTargetSquares = legalTargetSquares,
                         pieceOrientation = if (gameMode == GameMode.TWO_PLAYER) pieceOrientationIn2P else BoardPieceOrientation.FACE_WHITE,
                         isFlipped = isFlipped,
+                        boardStyle = boardStyle,
                         onSquareClick = onSquareClick,
                         modifier = Modifier.fillMaxSize()
                     )
@@ -286,17 +515,49 @@ fun GameScreen(
                         ),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    TimerView(
-                        timeMs = blackTime,
-                        label = blackLabel,
-                        isActive = !isGameOver && displayedBoard.sideToMove == Side.BLACK
+                    AppBackButtonRow(
+                        onBack = handleBackClick,
+                        trailingContent = {
+                            GameOverflowMenu(
+                                expanded = showOverflowMenu,
+                                showSaveOption = !isReplayMode,
+                                onExpand = {
+                                    onNavigationOrUndo()
+                                    showOverflowMenu = true
+                                },
+                                onDismiss = { showOverflowMenu = false },
+                                onSaveClick = {
+                                    showOverflowMenu = false
+                                    onNavigationOrUndo()
+                                    saveTitleInput = viewModel.buildDefaultSaveTitle()
+                                    showSaveDialog = true
+                                },
+                                onExportPgnClick = {
+                                    showOverflowMenu = false
+                                    onNavigationOrUndo()
+                                    onExportPgn()
+                                }
+                            )
+                        }
                     )
 
-                    if (gameMode == GameMode.ONE_PLAYER && showCpuUsage) {
+                    TimerView(
+                        timeFlow = topTimeFlow,
+                        label = topLabel,
+                        isActive = !isReplayMode && topActive,
+                        showTimer = !isReplayMode
+                    )
+
+                    if (gameMode == GameMode.ONE_PLAYER && showCpuUsage && !isReplayMode) {
                         Spacer(modifier = Modifier.height(6.dp))
-                        EngineCpuBar(
-                            cpuCores = cpuCores,
-                            animatedCpuFraction = animatedCpuFraction
+                        EngineCpuBar()
+                    }
+
+                    if (isReplayMode) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        EngineEvaluationBar(
+                            evaluation = replayEvaluation,
+                            isEvaluating = isEvaluatingReplay
                         )
                     }
 
@@ -304,7 +565,7 @@ fun GameScreen(
 
                     TurnStatusText(
                         statusText = statusText,
-                        isCheckmate = isCheckmate,
+                        isCheckmate = isCheckmate || isStalemate || isOpponentResignedWin,
                         isInCheck = isInCheck && !isGameOver,
                         isEngineThinking = isEngineThinking
                     )
@@ -312,9 +573,10 @@ fun GameScreen(
                     Spacer(modifier = Modifier.height(6.dp))
 
                     TimerView(
-                        timeMs = whiteTime,
-                        label = whiteLabel,
-                        isActive = !isGameOver && displayedBoard.sideToMove == Side.WHITE
+                        timeFlow = bottomTimeFlow,
+                        label = bottomLabel,
+                        isActive = !isReplayMode && bottomActive,
+                        showTimer = !isReplayMode
                     )
 
                     Spacer(modifier = Modifier.height(8.dp))
@@ -324,6 +586,15 @@ fun GameScreen(
                         moveHistorySize = moveHistory.size,
                         isEngineThinking = isEngineThinking,
                         isGameOver = isGameOver,
+                        isReplayMode = isReplayMode,
+                        canResumeFromReplay = canResumeFromReplay,
+                        canShowBestMove = isReplayMode && !isDisplayedPositionTerminal && !isEngineThinking,
+                        isBestMoveShown = isReplayMode && hintMove != null,
+                        isNearbyMode = isNearbyMode,
+                        isPlayersTurn = isPlayersTurn,
+                        peerDisconnected = peerDisconnected,
+                        drawOfferSent = drawOfferSent,
+                        rematchRequested = rematchRequested,
                         onNavigate = { target ->
                             selectedSquare = null
                             viewModel.navigateToMove(target)
@@ -334,10 +605,30 @@ fun GameScreen(
                             viewModel.undoMove()
                             onNavigationOrUndo()
                         },
+                        onOfferDraw = {
+                            onOfferDraw()
+                        },
                         onResign = {
                             onNavigationOrUndo()
                             showResignConfirmationDialog = true
                         },
+                        onNewGame = {
+                            selectedSquare = null
+                            onNewGame()
+                        },
+                        onResumeFromReplay = {
+                            selectedSquare = null
+                            onResumeFromReplay()
+                        },
+                        onShowReplayBestMove = {
+                            if (hintMove != null) {
+                                viewModel.setHintMove(null)
+                                onNavigationOrUndo()
+                            } else {
+                                onShowReplayBestMove()
+                            }
+                        },
+                        onRequestRematch = onRequestRematch,
                         onFlipBoard = {
                             isFlipped = !isFlipped
                             onNavigationOrUndo()
@@ -353,6 +644,14 @@ fun GameScreen(
                     MoveHistoryCard(
                         movePairs = movePairs,
                         currentViewIndex = currentViewIndex,
+                        moveClassifications = if (isReplayMode) moveClassifications else emptyMap(),
+                        onMoveClick = { targetIndex ->
+                            if (!isEngineThinking) {
+                                selectedSquare = null
+                                viewModel.navigateToMove(targetIndex)
+                                onNavigationOrUndo()
+                            }
+                        },
                         listState = listState,
                         modifier = if (canFitRightPaneWithoutScroll) {
                             Modifier.weight(1f).fillMaxWidth()
@@ -363,11 +662,11 @@ fun GameScreen(
                 }
             }
         } else {
-            val canFitPortraitWithoutScroll = maxHeight >= 560.dp
+            val canFitPortraitWithoutScroll = maxHeight >= 600.dp
             val boardMaxByHeight = if (canFitPortraitWithoutScroll) {
-                (maxHeight - 310.dp).coerceAtLeast(200.dp)
+                (maxHeight - 350.dp).coerceAtLeast(200.dp)
             } else {
-                (maxHeight * 0.65f).coerceAtLeast(220.dp)
+                (maxHeight * 0.62f).coerceAtLeast(220.dp)
             }
             val boardSize = minOf(maxWidth - 32.dp, boardMaxByHeight, 560.dp).coerceAtLeast(200.dp)
 
@@ -382,20 +681,52 @@ fun GameScreen(
                         .fillMaxWidth()
                         .widthIn(max = 600.dp)
                         .then(if (canFitPortraitWithoutScroll) Modifier.fillMaxSize() else Modifier)
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    TimerView(
-                        timeMs = blackTime,
-                        label = blackLabel,
-                        isActive = !isGameOver && displayedBoard.sideToMove == Side.BLACK
+                    AppBackButtonRow(
+                        onBack = handleBackClick,
+                        trailingContent = {
+                            GameOverflowMenu(
+                                expanded = showOverflowMenu,
+                                showSaveOption = !isReplayMode,
+                                onExpand = {
+                                    onNavigationOrUndo()
+                                    showOverflowMenu = true
+                                },
+                                onDismiss = { showOverflowMenu = false },
+                                onSaveClick = {
+                                    showOverflowMenu = false
+                                    onNavigationOrUndo()
+                                    saveTitleInput = viewModel.buildDefaultSaveTitle()
+                                    showSaveDialog = true
+                                },
+                                onExportPgnClick = {
+                                    showOverflowMenu = false
+                                    onNavigationOrUndo()
+                                    onExportPgn()
+                                }
+                            )
+                        }
                     )
 
-                    if (gameMode == GameMode.ONE_PLAYER && showCpuUsage) {
+                    TimerView(
+                        timeFlow = topTimeFlow,
+                        label = topLabel,
+                        isActive = !isReplayMode && topActive,
+                        showTimer = !isReplayMode
+                    )
+
+                    if (gameMode == GameMode.ONE_PLAYER && showCpuUsage && !isReplayMode) {
                         Spacer(modifier = Modifier.height(6.dp))
-                        EngineCpuBar(
-                            cpuCores = cpuCores,
-                            animatedCpuFraction = animatedCpuFraction
+                        EngineCpuBar()
+                    }
+
+                    if (isReplayMode) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        EngineEvaluationBar(
+                            evaluation = replayEvaluation,
+                            isEvaluating = isEvaluatingReplay
                         )
                     }
 
@@ -403,7 +734,7 @@ fun GameScreen(
 
                     TurnStatusText(
                         statusText = statusText,
-                        isCheckmate = isCheckmate,
+                        isCheckmate = isCheckmate || isStalemate || isOpponentResignedWin,
                         isInCheck = isInCheck && !isGameOver,
                         isEngineThinking = isEngineThinking
                     )
@@ -418,10 +749,12 @@ fun GameScreen(
                     ) {
                         ChessBoard(
                             board = displayedBoard,
+                            boardFen = displayedBoardFen,
                             selectedSquare = selectedSquare,
                             lastMove = lastMove,
                             hintMove = hintMove,
                             moveIndex = currentViewIndex,
+                            moveClassification = currentMoveClassification,
                             legalTargetSquares = legalTargetSquares,
                             pieceOrientation = if (gameMode == GameMode.TWO_PLAYER) pieceOrientationIn2P else BoardPieceOrientation.FACE_WHITE,
                             isFlipped = isFlipped,
@@ -434,9 +767,10 @@ fun GameScreen(
                     Spacer(modifier = Modifier.height(8.dp))
 
                     TimerView(
-                        timeMs = whiteTime,
-                        label = whiteLabel,
-                        isActive = !isGameOver && displayedBoard.sideToMove == Side.WHITE
+                        timeFlow = bottomTimeFlow,
+                        label = bottomLabel,
+                        isActive = !isReplayMode && bottomActive,
+                        showTimer = !isReplayMode
                     )
 
                     Spacer(modifier = Modifier.height(10.dp))
@@ -446,6 +780,15 @@ fun GameScreen(
                         moveHistorySize = moveHistory.size,
                         isEngineThinking = isEngineThinking,
                         isGameOver = isGameOver,
+                        isReplayMode = isReplayMode,
+                        canResumeFromReplay = canResumeFromReplay,
+                        canShowBestMove = isReplayMode && !isDisplayedPositionTerminal && !isEngineThinking,
+                        isBestMoveShown = isReplayMode && hintMove != null,
+                        isNearbyMode = isNearbyMode,
+                        isPlayersTurn = isPlayersTurn,
+                        peerDisconnected = peerDisconnected,
+                        drawOfferSent = drawOfferSent,
+                        rematchRequested = rematchRequested,
                         onNavigate = { target ->
                             selectedSquare = null
                             viewModel.navigateToMove(target)
@@ -456,10 +799,30 @@ fun GameScreen(
                             viewModel.undoMove()
                             onNavigationOrUndo()
                         },
+                        onOfferDraw = {
+                            onOfferDraw()
+                        },
                         onResign = {
                             onNavigationOrUndo()
                             showResignConfirmationDialog = true
                         },
+                        onNewGame = {
+                            selectedSquare = null
+                            onNewGame()
+                        },
+                        onResumeFromReplay = {
+                            selectedSquare = null
+                            onResumeFromReplay()
+                        },
+                        onShowReplayBestMove = {
+                            if (hintMove != null) {
+                                viewModel.setHintMove(null)
+                                onNavigationOrUndo()
+                            } else {
+                                onShowReplayBestMove()
+                            }
+                        },
+                        onRequestRematch = onRequestRematch,
                         onFlipBoard = {
                             isFlipped = !isFlipped
                             onNavigationOrUndo()
@@ -475,6 +838,14 @@ fun GameScreen(
                     MoveHistoryCard(
                         movePairs = movePairs,
                         currentViewIndex = currentViewIndex,
+                        moveClassifications = if (isReplayMode) moveClassifications else emptyMap(),
+                        onMoveClick = { targetIndex ->
+                            if (!isEngineThinking) {
+                                selectedSquare = null
+                                viewModel.navigateToMove(targetIndex)
+                                onNavigationOrUndo()
+                            }
+                        },
                         listState = listState,
                         modifier = if (canFitPortraitWithoutScroll) {
                             Modifier.weight(1f).fillMaxWidth()
@@ -486,7 +857,7 @@ fun GameScreen(
             }
         }
 
-        if (isCheckmate) {
+        if (shouldCelebrateWin) {
             PartyPopperOverlay()
         }
 
@@ -506,6 +877,72 @@ fun GameScreen(
         }
     }
 
+    if (showSaveDialog) {
+        AlertDialog(
+            onDismissRequest = { showSaveDialog = false },
+            containerColor = colors.dialogBg,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textBody,
+            title = { Text("Save Game", fontWeight = FontWeight.Bold) },
+            text = {
+                Column {
+                    Text(
+                        text = "Give this match a name so you can easily resume it from Load Game.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textBody
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = saveTitleInput,
+                        onValueChange = { if (it.length <= 48) saveTitleInput = it },
+                        singleLine = true,
+                        label = { Text("Game name", color = colors.textSecondary) },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = colors.chipSelectedBorder,
+                            unfocusedBorderColor = colors.cardBorder,
+                            focusedTextColor = colors.textPrimary,
+                            unfocusedTextColor = colors.textPrimary,
+                            cursorColor = colors.accent
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showSaveDialog = false
+                        onNavigationOrUndo()
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = colors.accent)
+                ) {
+                    Text("Cancel")
+                }
+            },
+            confirmButton = {
+                ElevatedButton(
+                    onClick = {
+                        showSaveDialog = false
+                        onSaveGame(saveTitleInput.trim())
+                        coroutineScope.launch {
+                            snackbarHostState.showSnackbar(
+                                message = "Game saved!",
+                                duration = SnackbarDuration.Short
+                            )
+                        }
+                    },
+                    colors = ButtonDefaults.elevatedButtonColors(
+                        containerColor = colors.buttonPrimaryBg,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text("Save")
+                }
+            }
+        )
+    }
+
     if (showResignConfirmationDialog) {
         AlertDialog(
             onDismissRequest = { showResignConfirmationDialog = false },
@@ -513,7 +950,15 @@ fun GameScreen(
             titleContentColor = colors.textPrimary,
             textContentColor = colors.textBody,
             title = { Text("Resign Game?", fontWeight = FontWeight.Bold) },
-            text = { Text("Are you sure you want to resign? This will reset the board for a new game.") },
+            text = {
+                Text(
+                    if (isNearbyMode) {
+                        "Are you sure you want to resign? $opponentName will win this match."
+                    } else {
+                        "Are you sure you want to resign? This will reset the board for a new game."
+                    }
+                )
+            },
             dismissButton = {
                 TextButton(
                     onClick = {
@@ -550,7 +995,15 @@ fun GameScreen(
             titleContentColor = colors.textPrimary,
             textContentColor = colors.textBody,
             title = { Text("Leave Game?", fontWeight = FontWeight.Bold) },
-            text = { Text("Your current game progress will be lost. Are you sure you want to go back?") },
+            text = {
+                Text(
+                    if (isNearbyMode) {
+                        "Leaving will disconnect from $opponentName and end the match. Are you sure?"
+                    } else {
+                        "Your current game progress will be lost. Are you sure you want to go back?"
+                    }
+                )
+            },
             dismissButton = {
                 TextButton(
                     onClick = {
@@ -579,7 +1032,67 @@ fun GameScreen(
         )
     }
 
-    if (isGameOver && !isCheckmate) {
+    if (pendingDrawOfferFromOpponent && !isGameOver) {
+        AlertDialog(
+            onDismissRequest = { onDeclineDraw() },
+            containerColor = colors.dialogBg,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textBody,
+            title = { Text("Draw Offer", fontWeight = FontWeight.Bold) },
+            text = { Text("$opponentName is offering a draw. Do you accept?") },
+            dismissButton = {
+                TextButton(
+                    onClick = onDeclineDraw,
+                    colors = ButtonDefaults.textButtonColors(contentColor = colors.accent)
+                ) {
+                    Text("Decline")
+                }
+            },
+            confirmButton = {
+                ElevatedButton(
+                    onClick = onAcceptDraw,
+                    colors = ButtonDefaults.elevatedButtonColors(
+                        containerColor = colors.buttonPrimaryBg,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text("Accept Draw")
+                }
+            }
+        )
+    }
+
+    if (pendingRematchFromOpponent && !peerDisconnected) {
+        AlertDialog(
+            onDismissRequest = { onDeclineRematch() },
+            containerColor = colors.dialogBg,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textBody,
+            title = { Text("Rematch Request", fontWeight = FontWeight.Bold) },
+            text = { Text("$opponentName wants a rematch with swapped colors.") },
+            dismissButton = {
+                TextButton(
+                    onClick = onDeclineRematch,
+                    colors = ButtonDefaults.textButtonColors(contentColor = colors.accent)
+                ) {
+                    Text("Decline")
+                }
+            },
+            confirmButton = {
+                ElevatedButton(
+                    onClick = onAcceptRematch,
+                    colors = ButtonDefaults.elevatedButtonColors(
+                        containerColor = colors.buttonPrimaryBg,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text("Play Again")
+                }
+            }
+        )
+    }
+
+    if (isGameOver && !isCheckmate && !isStalemate && !isNearbyMode && !isReplayMode) {
         AlertDialog(
             onDismissRequest = { },
             containerColor = colors.dialogBg,
@@ -587,15 +1100,26 @@ fun GameScreen(
             textContentColor = colors.textBody,
             title = { Text("Game Over", fontWeight = FontWeight.Bold) },
             text = { Text(gameOverMessage) },
+            dismissButton = {
+                TextButton(
+                    onClick = onBackToMenu,
+                    colors = ButtonDefaults.textButtonColors(contentColor = colors.accent)
+                ) {
+                    Text("Back to Menu")
+                }
+            },
             confirmButton = {
                 ElevatedButton(
-                    onClick = onBackToMenu,
+                    onClick = {
+                        selectedSquare = null
+                        onNewGame()
+                    },
                     colors = ButtonDefaults.elevatedButtonColors(
                         containerColor = colors.buttonPrimaryBg,
                         contentColor = Color.White
                     )
                 ) {
-                    Text("Back to Menu")
+                    Text("New Game")
                 }
             }
         )
@@ -603,12 +1127,222 @@ fun GameScreen(
 }
 
 @Composable
-private fun EngineCpuBar(
-    cpuCores: Int,
-    animatedCpuFraction: Float
+private fun GameOverflowMenu(
+    expanded: Boolean,
+    showSaveOption: Boolean,
+    onExpand: () -> Unit,
+    onDismiss: () -> Unit,
+    onSaveClick: () -> Unit,
+    onExportPgnClick: () -> Unit
 ) {
     val colors = LocalAppColors.current
-    val cpuPercent = (animatedCpuFraction * 100f).roundToInt().coerceIn(0, 100)
+    Box {
+        IconButton(onClick = onExpand) {
+            Icon(
+                imageVector = MoreVertIcon,
+                contentDescription = "More options",
+                tint = colors.accent
+            )
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = onDismiss,
+            shape = RoundedCornerShape(16.dp),
+            containerColor = colors.dialogBg,
+            border = BorderStroke(1.dp, colors.cardBorder),
+            shadowElevation = 10.dp,
+            modifier = Modifier.widthIn(min = 216.dp)
+        ) {
+            if (showSaveOption) {
+                DropdownMenuItem(
+                    leadingIcon = {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (colors.isDark) Color(0x284EE2FF) else Color(0x1A1A56DB)
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = SaveMenuIcon,
+                                contentDescription = null,
+                                tint = colors.accent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    },
+                    text = {
+                        Column(modifier = Modifier.padding(vertical = 2.dp)) {
+                            Text(
+                                text = "Save Game",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = "Store locally on device",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                    },
+                    onClick = onSaveClick,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                )
+                HorizontalDivider(
+                    color = colors.divider,
+                    modifier = Modifier.padding(horizontal = 12.dp)
+                )
+            }
+            DropdownMenuItem(
+                leadingIcon = {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (colors.isDark) Color(0x284EE2FF) else Color(0x1A1A56DB)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = ExportShareMenuIcon,
+                            contentDescription = null,
+                            tint = colors.accent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                },
+                text = {
+                    Column(modifier = Modifier.padding(vertical = 2.dp)) {
+                        Text(
+                            text = "Export PGN",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = "Share or save .pgn file",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary
+                        )
+                    }
+                },
+                onClick = onExportPgnClick,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun EngineEvaluationBar(
+    evaluation: EngineEvaluation?,
+    isEvaluating: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalAppColors.current
+    val targetWhiteFraction = evaluation?.whiteAdvantageFraction() ?: 0.5f
+    val animatedWhiteState = animateFloatAsState(
+        targetValue = targetWhiteFraction,
+        animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
+        label = "evalBar"
+    )
+    val whiteAhead = evaluation?.isWhiteAhead() ?: true
+    val scoreText = when {
+        evaluation != null -> evaluation.formattedLabel()
+        isEvaluating -> "..."
+        else -> "0.0"
+    }
+    val alignLeft by remember(whiteAhead) {
+        derivedStateOf {
+            val frac = animatedWhiteState.value
+            if (whiteAhead) frac >= 0.25f else frac > 0.75f
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(26.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .border(1.dp, colors.boardBorder, RoundedCornerShape(9.dp))
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val splitX = (size.width * animatedWhiteState.value).coerceIn(0f, size.width)
+            if (splitX > 0f) {
+                drawRect(
+                    color = Color(0xFFF3F6FC),
+                    topLeft = Offset.Zero,
+                    size = Size(splitX, size.height)
+                )
+            }
+            if (splitX < size.width) {
+                drawRect(
+                    color = Color(0xFF1A1F2E),
+                    topLeft = Offset(splitX, 0f),
+                    size = Size(size.width - splitX, size.height)
+                )
+            }
+            val centerX = size.width * 0.5f
+            drawLine(
+                color = Color(0x668899BB),
+                start = Offset(centerX, 0f),
+                end = Offset(centerX, size.height),
+                strokeWidth = 1.5.dp.toPx()
+            )
+        }
+
+        Text(
+            text = scoreText,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = if (alignLeft) Color(0xFF0E1529) else Color(0xFFF8FAFC),
+            modifier = Modifier
+                .align(if (alignLeft) Alignment.CenterStart else Alignment.CenterEnd)
+                .padding(horizontal = 10.dp)
+        )
+    }
+}
+
+@Composable
+private fun EngineCpuBar() {
+    val colors = LocalAppColors.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val cpuCores = remember { Runtime.getRuntime().availableProcessors().coerceAtLeast(1) }
+    var cpuUsageFraction by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            var prevCpuMs = Process.getElapsedCpuTime()
+            var prevWallMs = SystemClock.elapsedRealtime()
+            while (true) {
+                delay(250L)
+                val nowCpuMs = Process.getElapsedCpuTime()
+                val nowWallMs = SystemClock.elapsedRealtime()
+                val deltaCpu = (nowCpuMs - prevCpuMs).coerceAtLeast(0L)
+                val deltaWall = (nowWallMs - prevWallMs).coerceAtLeast(1L)
+                // Quantize to integer percent to avoid re-triggering animations on sub-1% idle jitter
+                val quantized = ((deltaCpu.toFloat() / (deltaWall * cpuCores)).coerceIn(0f, 1f) * 100f)
+                    .roundToInt() / 100f
+                cpuUsageFraction = quantized
+                prevCpuMs = nowCpuMs
+                prevWallMs = nowWallMs
+            }
+        }
+    }
+
+    val animatedCpuState = animateFloatAsState(
+        targetValue = cpuUsageFraction,
+        animationSpec = tween(durationMillis = 220),
+        label = "cpuUsage"
+    )
+    val cpuPercent by remember {
+        derivedStateOf { (animatedCpuState.value * 100f).roundToInt().coerceIn(0, 100) }
+    }
+
     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -629,7 +1363,7 @@ private fun EngineCpuBar(
         }
         Spacer(modifier = Modifier.height(4.dp))
         LinearProgressIndicator(
-            progress = { animatedCpuFraction },
+            progress = { animatedCpuState.value },
             modifier = Modifier
                 .fillMaxWidth()
                 .height(6.dp)
@@ -654,7 +1388,7 @@ private fun TurnStatusText(
         fontWeight = if (isEngineThinking || isInCheck || isCheckmate) FontWeight.SemiBold else FontWeight.Medium,
         color = when {
             isCheckmate -> colors.accent
-            isInCheck -> Color(0xFFFF5252)
+            isInCheck -> if (colors.isDark) Color(0xFFFF8A80) else Color(0xFFB71C1C)
             isEngineThinking -> colors.accent
             else -> colors.textBody
         }
@@ -667,9 +1401,23 @@ private fun GameControlRow(
     moveHistorySize: Int,
     isEngineThinking: Boolean,
     isGameOver: Boolean,
+    isReplayMode: Boolean = false,
+    canResumeFromReplay: Boolean = false,
+    canShowBestMove: Boolean = false,
+    isBestMoveShown: Boolean = false,
+    isNearbyMode: Boolean = false,
+    isPlayersTurn: Boolean = true,
+    peerDisconnected: Boolean = false,
+    drawOfferSent: Boolean = false,
+    rematchRequested: Boolean = false,
     onNavigate: (Int) -> Unit,
     onUndo: () -> Unit,
+    onOfferDraw: () -> Unit = {},
     onResign: () -> Unit,
+    onNewGame: () -> Unit = {},
+    onResumeFromReplay: () -> Unit = {},
+    onShowReplayBestMove: () -> Unit = {},
+    onRequestRematch: () -> Unit = {},
     onFlipBoard: () -> Unit,
     allowHints: Boolean,
     onHint: () -> Unit
@@ -721,59 +1469,166 @@ private fun GameControlRow(
             modifier = Modifier.weight(0.85f)
         ) { Text(">|", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }
 
-        ElevatedButton(
-            onClick = onUndo,
-            enabled = moveHistorySize > 0 && !isEngineThinking,
-            shape = RoundedCornerShape(12.dp),
-            colors = controlButtonColors,
-            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
-            modifier = Modifier.weight(1.15f)
-        ) { Text("Undo", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
-
-        if (allowHints) {
+        if (isReplayMode) {
             ElevatedButton(
-                onClick = onHint,
-                enabled = !isEngineThinking && !isGameOver,
+                onClick = onShowReplayBestMove,
+                enabled = canShowBestMove,
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.elevatedButtonColors(
-                    containerColor = colors.chipSelectedBg,
+                    containerColor = if (isBestMoveShown) Color(0xFF16A34A) else colors.chipSelectedBg,
                     contentColor = Color.White,
                     disabledContainerColor = colors.buttonDisabledBg,
                     disabledContentColor = colors.buttonDisabledText
                 ),
+                contentPadding = PaddingValues(horizontal = 5.dp, vertical = 8.dp),
+                modifier = Modifier.weight(if (canResumeFromReplay) 1.75f else 1.95f)
+            ) {
+                Text(
+                    text = "Best Move",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+
+            ElevatedButton(
+                onClick = onFlipBoard,
+                shape = RoundedCornerShape(12.dp),
+                colors = controlButtonColors,
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                modifier = Modifier.weight(0.95f)
+            ) { Text("Flip", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
+
+            if (canResumeFromReplay) {
+                ElevatedButton(
+                    onClick = onResumeFromReplay,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = controlButtonColors,
+                    contentPadding = PaddingValues(horizontal = 5.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1.45f)
+                ) {
+                    Text(
+                        text = "Resume",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        } else {
+            if (isNearbyMode) {
+                if (!isGameOver) {
+                    ElevatedButton(
+                        onClick = onOfferDraw,
+                        enabled = !peerDisconnected && !drawOfferSent,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.elevatedButtonColors(
+                            containerColor = colors.chipSelectedBg,
+                            contentColor = Color.White,
+                            disabledContainerColor = colors.buttonDisabledBg,
+                            disabledContentColor = colors.buttonDisabledText
+                        ),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1.15f)
+                    ) { Text(if (drawOfferSent) "Sent" else "Draw", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
+                }
+            } else {
+                ElevatedButton(
+                    onClick = onUndo,
+                    enabled = moveHistorySize > 0 && !isEngineThinking,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = controlButtonColors,
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1.15f)
+                ) { Text("Undo", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
+            }
+
+            if (allowHints && !isGameOver) {
+                ElevatedButton(
+                    onClick = onHint,
+                    enabled = !isEngineThinking && (!isNearbyMode || (isPlayersTurn && !peerDisconnected)),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.elevatedButtonColors(
+                        containerColor = colors.chipSelectedBg,
+                        contentColor = Color.White,
+                        disabledContainerColor = colors.buttonDisabledBg,
+                        disabledContentColor = colors.buttonDisabledText
+                    ),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f)
+                ) { Text("Hint", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
+            }
+
+            ElevatedButton(
+                onClick = onFlipBoard,
+                shape = RoundedCornerShape(12.dp),
+                colors = controlButtonColors,
                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
                 modifier = Modifier.weight(1f)
-            ) { Text("Hint", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
+            ) { Text("Flip", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
+
+            if (isGameOver) {
+                if (isNearbyMode) {
+                    ElevatedButton(
+                        onClick = onRequestRematch,
+                        enabled = !peerDisconnected && !rematchRequested,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = controlButtonColors,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1.95f)
+                    ) {
+                        Text(
+                            text = if (rematchRequested) "Sent..." else "Rematch",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                } else {
+                    ElevatedButton(
+                        onClick = onNewGame,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = controlButtonColors,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1.95f)
+                    ) {
+                        Text(
+                            text = "New Game",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            } else {
+                ElevatedButton(
+                    onClick = onResign,
+                    enabled = !peerDisconnected,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.elevatedButtonColors(
+                        containerColor = Color(0xFFB3261E),
+                        contentColor = Color.White,
+                        disabledContainerColor = colors.buttonDisabledBg,
+                        disabledContentColor = colors.buttonDisabledText
+                    ),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1.35f)
+                ) { Text("Resign", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
+            }
         }
-
-        ElevatedButton(
-            onClick = onFlipBoard,
-            shape = RoundedCornerShape(12.dp),
-            colors = controlButtonColors,
-            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
-            modifier = Modifier.weight(1f)
-        ) { Text("Flip", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
-
-        ElevatedButton(
-            onClick = onResign,
-            enabled = !isGameOver,
-            shape = RoundedCornerShape(12.dp),
-            colors = ButtonDefaults.elevatedButtonColors(
-                containerColor = Color(0xFFB3261E),
-                contentColor = Color.White,
-                disabledContainerColor = colors.buttonDisabledBg,
-                disabledContentColor = colors.buttonDisabledText
-            ),
-            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
-            modifier = Modifier.weight(1.35f)
-        ) { Text("Resign", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
     }
 }
 
 @Composable
 private fun MoveHistoryCard(
-    movePairs: List<List<Move>>,
+    movePairs: List<List<MoveRecord>>,
     currentViewIndex: Int,
+    moveClassifications: Map<Int, MoveClassification>,
+    onMoveClick: (Int) -> Unit,
     listState: LazyListState,
     modifier: Modifier = Modifier
 ) {
@@ -815,7 +1670,11 @@ private fun MoveHistoryCard(
                 state = listState,
                 modifier = Modifier.fillMaxSize()
             ) {
-                itemsIndexed(movePairs) { index, pair ->
+                itemsIndexed(
+                    items = movePairs,
+                    key = { index, _ -> index },
+                    contentType = { _, _ -> "move_pair" }
+                ) { index, pair ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -829,31 +1688,25 @@ private fun MoveHistoryCard(
                             modifier = Modifier.width(36.dp)
                         )
 
-                        val isWhiteCurrent = currentViewIndex == index * 2 + 1
-                        Text(
-                            text = pair[0].toString(),
-                            color = colors.textPrimary,
-                            fontWeight = if (isWhiteCurrent) FontWeight.Bold else FontWeight.Normal,
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(if (isWhiteCurrent) colors.moveHighlightBg else Color.Transparent)
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        val whitePly = index * 2 + 1
+                        val isWhiteCurrent = currentViewIndex == whitePly
+                        MoveHistoryCell(
+                            record = pair[0],
+                            isCurrent = isWhiteCurrent,
+                            classification = moveClassifications[whitePly],
+                            onClick = { onMoveClick(whitePly) },
+                            modifier = Modifier.weight(1f)
                         )
 
                         if (pair.size > 1) {
-                            val isBlackCurrent = currentViewIndex == index * 2 + 2
-                            Text(
-                                text = pair[1].toString(),
-                                color = colors.textPrimary,
-                                fontWeight = if (isBlackCurrent) FontWeight.Bold else FontWeight.Normal,
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(if (isBlackCurrent) colors.moveHighlightBg else Color.Transparent)
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            val blackPly = index * 2 + 2
+                            val isBlackCurrent = currentViewIndex == blackPly
+                            MoveHistoryCell(
+                                record = pair[1],
+                                isCurrent = isBlackCurrent,
+                                classification = moveClassifications[blackPly],
+                                onClick = { onMoveClick(blackPly) },
+                                modifier = Modifier.weight(1f)
                             )
                         } else {
                             Spacer(modifier = Modifier.weight(1f))
@@ -861,6 +1714,85 @@ private fun MoveHistoryCard(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun MoveHistoryCell(
+    record: MoveRecord,
+    isCurrent: Boolean,
+    classification: MoveClassification?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalAppColors.current
+    // High-contrast annotation colors verified against both cardBg and moveHighlightBg
+    val captureHighlightColor = if (colors.isDark) Color(0xFFFFD166) else Color(0xFFB53300)
+    val checkHighlightColor = if (colors.isDark) Color(0xFFFFB4AB) else Color(0xFFB71C1C)
+    val checkmateHighlightColor = if (colors.isDark) Color(0xFF8CF0FF) else Color(0xFF163C9E)
+
+    val formattedNotation = remember(record.san, record.isCapture, record.isCheck, record.isCheckmate, colors.isDark) {
+        buildAnnotatedString {
+            record.san.forEach { ch ->
+                when {
+                    ch == 'x' && record.isCapture -> {
+                        withStyle(SpanStyle(color = captureHighlightColor, fontWeight = FontWeight.ExtraBold)) {
+                            append(ch)
+                        }
+                    }
+                    ch == '#' && record.isCheckmate -> {
+                        withStyle(SpanStyle(color = checkmateHighlightColor, fontWeight = FontWeight.ExtraBold)) {
+                            append(ch)
+                        }
+                    }
+                    ch == '+' && record.isCheck -> {
+                        withStyle(SpanStyle(color = checkHighlightColor, fontWeight = FontWeight.ExtraBold)) {
+                            append(ch)
+                        }
+                    }
+                    else -> append(ch)
+                }
+            }
+        }
+    }
+
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(if (isCurrent) colors.moveHighlightBg else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (record.piece != Piece.NONE) {
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (colors.isDark) Color(0xFF93A8D6) else Color(0xFFD8E2F4)),
+                contentAlignment = Alignment.Center
+            ) {
+                PieceView(
+                    piece = record.piece,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(6.dp))
+        }
+        Text(
+            text = formattedNotation,
+            color = colors.textPrimary,
+            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1
+        )
+        if (classification != null) {
+            Spacer(modifier = Modifier.width(5.dp))
+            MoveClassificationBadge(
+                classification = classification,
+                size = 17.dp
+            )
         }
     }
 }
@@ -912,9 +1844,10 @@ private fun PartyPopperOverlay() {
         )
     }
 
-    val t = progress.value
-    if (t < 1f) {
+    val isVisible by remember { derivedStateOf { progress.value < 1f } }
+    if (isVisible) {
         Canvas(modifier = Modifier.fillMaxSize()) {
+            val t = progress.value
             val alpha = if (t > 0.7f) ((1f - t) / 0.3f).coerceIn(0f, 1f) else 1f
             val gravity = size.height * 1.15f
             val startY = size.height * 0.72f
@@ -939,11 +1872,13 @@ private fun PartyPopperOverlay() {
 }
 
 @Composable
-fun TimerView(timeMs: Long, label: String, isActive: Boolean = false, showTimer: Boolean = true) {
+fun TimerView(
+    timeFlow: StateFlow<Long>,
+    label: String,
+    isActive: Boolean = false,
+    showTimer: Boolean = true
+) {
     val colors = LocalAppColors.current
-    val minutes = timeMs / 60000
-    val seconds = (timeMs % 60000) / 1000
-    val timeString = String.format(Locale.US, "%02d:%02d", minutes, seconds)
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -968,6 +1903,15 @@ fun TimerView(timeMs: Long, label: String, isActive: Boolean = false, showTimer:
                 color = colors.textPrimary
             )
             if (showTimer) {
+                val wholeSecondsFlow = remember(timeFlow) {
+                    timeFlow.map { (it / 1000L).coerceAtLeast(0L) }.distinctUntilChanged()
+                }
+                val wholeSeconds by wholeSecondsFlow.collectAsState(
+                    initial = (timeFlow.value / 1000L).coerceAtLeast(0L)
+                )
+                val minutes = wholeSeconds / 60L
+                val seconds = wholeSeconds % 60L
+                val timeString = String.format(Locale.US, "%02d:%02d", minutes, seconds)
                 Text(
                     text = timeString,
                     style = MaterialTheme.typography.titleMedium,

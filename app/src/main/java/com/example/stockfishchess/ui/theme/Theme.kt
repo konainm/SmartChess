@@ -1,11 +1,8 @@
 package com.example.stockfishchess.ui.theme
 
-import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -13,7 +10,6 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 
 @Immutable
 data class AppColors(
@@ -43,8 +39,7 @@ data class AppColors(
     val dialogBg: Color,
     val moveHighlightBg: Color
 ) {
-    val backgroundBrush: Brush
-        get() = Brush.verticalGradient(colors = listOf(bgTop, bgMid, bgBottom))
+    val backgroundBrush: Brush = Brush.verticalGradient(colors = listOf(bgTop, bgMid, bgBottom))
 }
 
 val AppDarkColors = AppColors(
@@ -128,17 +123,9 @@ private val LightColorScheme = lightColorScheme(
 @Composable
 fun StockfishChessTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
-    dynamicColor: Boolean = false,
     content: @Composable () -> Unit
 ) {
-    val colorScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            val context = LocalContext.current
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        }
-        darkTheme -> DarkColorScheme
-        else -> LightColorScheme
-    }
+    val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme
 
     val appColors = if (darkTheme) AppDarkColors else AppLightColors
 

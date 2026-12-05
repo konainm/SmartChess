@@ -51,6 +51,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.stockfishchess.R
 import com.example.stockfishchess.game.BoardPieceOrientation
+import com.example.stockfishchess.ui.components.AppBackButtonRow
 import com.example.stockfishchess.ui.theme.LocalAppColors
 import com.example.stockfishchess.utils.DeviceInfo
 import com.github.bhlangonijr.chesslib.Side
@@ -71,6 +72,7 @@ internal fun formatStrengthLabel(elo: Int): String = when {
 fun GameSetupScreen(
     is1PMode: Boolean,
     onFeedback: () -> Unit = {},
+    onBack: () -> Unit = {},
     onStartGame: (timeMinutes: Int, playerColor: Side, elo: Int, pieceOrientation: BoardPieceOrientation, allowHints: Boolean, maxThinkTimeSeconds: Int?) -> Unit
 ) {
     val colors = LocalAppColors.current
@@ -84,18 +86,23 @@ fun GameSetupScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.backgroundBrush)
             .verticalScroll(rememberScrollState()),
-        contentAlignment = Alignment.Center
+        contentAlignment = Alignment.TopCenter
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 620.dp)
-                .padding(horizontal = 24.dp, vertical = 28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
+                .padding(horizontal = 24.dp, vertical = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            AppBackButtonRow(
+                onBack = {
+                    onFeedback()
+                    onBack()
+                }
+            )
+            Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = if (is1PMode) "1 Player Setup" else "2 Player Setup",
                 style = MaterialTheme.typography.headlineMedium,

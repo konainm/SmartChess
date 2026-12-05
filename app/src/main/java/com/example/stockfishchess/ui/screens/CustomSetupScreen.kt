@@ -48,6 +48,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.example.stockfishchess.ui.components.AppBackButtonRow
 import com.example.stockfishchess.ui.components.ChessBoard
 import com.example.stockfishchess.ui.components.PieceView
 import com.example.stockfishchess.utils.DeviceInfo
@@ -101,40 +102,22 @@ internal fun validateKingPlacement(board: Board, pieceToPlace: Piece, targetSqua
 }
 
 internal fun validateStartPosition(board: Board, sideToMove: Side): String? {
-    val whiteKingCount = countPiecesOnBoard(board, Piece.WHITE_KING)
-    val blackKingCount = countPiecesOnBoard(board, Piece.BLACK_KING)
-    if (whiteKingCount != 1 || blackKingCount != 1) {
-        return "Both sides must have exactly one King on the board before starting."
-    }
-    val wkSq = Square.entries.first { it != Square.NONE && board.getPiece(it) == Piece.WHITE_KING }
-    val bkSq = Square.entries.first { it != Square.NONE && board.getPiece(it) == Piece.BLACK_KING }
-    if (isSquareAdjacent(wkSq, bkSq)) {
-        return "White and Black Kings cannot be placed adjacent to each other."
-    }
-
     val fenParts = board.fen.split(" ").toMutableList()
     if (fenParts.size >= 2) {
         fenParts[1] = if (sideToMove == Side.WHITE) "w" else "b"
     }
-    val checkBoard = Board()
-    checkBoard.loadFromFen(fenParts.joinToString(" "))
-    val opponentKingSq = if (sideToMove == Side.WHITE) bkSq else wkSq
-    if (checkBoard.squareAttackedBy(opponentKingSq, sideToMove) != 0L) {
-        val oppName = if (sideToMove == Side.WHITE) "Black" else "White"
-        return "$oppName King cannot already be in check when it is ${sideToMove.name.lowercase().replaceFirstChar { it.uppercase() }}'s turn."
-    }
-    return null
+    val candidateFen = fenParts.joinToString(" ")
+    return com.example.stockfishchess.game.FenValidator.validate(candidateFen)
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CustomSetupScreen(
     onFeedback: () -> Unit = {},
+    onBack: () -> Unit = {},
     onStartGame: (fen: String, playerColor: Side, elo: Int) -> Unit
 ) {
     val colors = com.example.stockfishchess.ui.theme.LocalAppColors.current
     var board by rememberSaveable(stateSaver = BoardFenSaver) { mutableStateOf(Board().apply { clear() }) }
-    var selectedSquare by rememberSaveable { mutableStateOf<Square?>(null) }
     var selectedPieceToPlace by rememberSaveable { mutableStateOf(Piece.WHITE_PAWN) }
     var sideToMove by rememberSaveable { mutableStateOf(Side.WHITE) }
     var isEngineNext by rememberSaveable { mutableStateOf(false) }
@@ -188,7 +171,6 @@ fun CustomSetupScreen(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.backgroundBrush)
     ) {
         val isWideLayout = maxWidth > maxHeight && maxWidth >= 560.dp
 
@@ -207,6 +189,12 @@ fun CustomSetupScreen(
                         .verticalScroll(rememberScrollState()),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
+                    AppBackButtonRow(
+                        onBack = {
+                            onFeedback()
+                            onBack()
+                        }
+                    )
                     Text(
                         text = "Custom Board Setup",
                         style = MaterialTheme.typography.titleLarge,
@@ -229,7 +217,7 @@ fun CustomSetupScreen(
                     ) {
                         ChessBoard(
                             board = board,
-                            selectedSquare = selectedSquare,
+                            selectedSquare = null,
                             showCheckHighlight = false,
                             onSquareClick = handleSquareClick,
                             onSquareLongClick = handleSquareLongClick,
@@ -305,9 +293,16 @@ fun CustomSetupScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .widthIn(max = 560.dp)
-                        .padding(horizontal = 20.dp, vertical = 20.dp),
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
+                    AppBackButtonRow(
+                        onBack = {
+                            onFeedback()
+                            onBack()
+                        }
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = "Custom Board Setup",
                         style = MaterialTheme.typography.headlineSmall,
@@ -332,7 +327,7 @@ fun CustomSetupScreen(
                     ) {
                         ChessBoard(
                             board = board,
-                            selectedSquare = selectedSquare,
+                            selectedSquare = null,
                             showCheckHighlight = false,
                             onSquareClick = handleSquareClick,
                             onSquareLongClick = handleSquareLongClick,

@@ -36,7 +36,11 @@ set(STOCKFISH_SOURCES
 
 # Small runtime CPU feature detector
 add_library(stockfish_cpu SHARED stockfish_cpu.cpp)
-target_link_options(stockfish_cpu PRIVATE "-Wl,-z,max-page-size=16384")
+target_compile_options(stockfish_cpu PRIVATE -fvisibility=hidden)
+target_link_options(stockfish_cpu PRIVATE
+    "-Wl,-z,max-page-size=16384"
+    "-Wl,-z,relro,-z,now"
+)
 
 find_library(log-lib log)
 
@@ -45,7 +49,6 @@ function(configure_stockfish_target TARGET_NAME)
     target_compile_definitions(${TARGET_NAME} PRIVATE
         IS_64BIT
         NNUE_EMBEDDING_OFF
-        NO_PREFETCH
         USE_POPCNT
         NDEBUG
     )
@@ -53,6 +56,7 @@ function(configure_stockfish_target TARGET_NAME)
         -O3
         -flto=thin
         -fno-exceptions
+        -fvisibility=hidden
         -Wall
         -Wno-unused-parameter
         -Wno-missing-field-initializers
@@ -60,6 +64,7 @@ function(configure_stockfish_target TARGET_NAME)
     target_link_options(${TARGET_NAME} PRIVATE
         "-flto=thin"
         "-Wl,-z,max-page-size=16384"
+        "-Wl,-z,relro,-z,now"
     )
     target_link_libraries(${TARGET_NAME} ${log-lib})
 endfunction()

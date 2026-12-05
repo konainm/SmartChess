@@ -20,9 +20,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -35,6 +33,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.example.stockfishchess.ui.components.AppBackButtonRow
 import com.example.stockfishchess.ui.theme.LocalAppColors
 import com.example.stockfishchess.utils.BoardStyle
 import com.example.stockfishchess.utils.ThemeMode
@@ -76,18 +75,13 @@ fun SettingsScreen(
         localThemeMode != themeMode ||
         localBoardStyle != boardStyle
 
-    androidx.activity.compose.BackHandler(enabled = true) {
-        if (hasChanges) {
-            showDiscardDialog = true
-        } else {
-            onBack()
-        }
+    androidx.activity.compose.BackHandler(enabled = hasChanges) {
+        showDiscardDialog = true
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.backgroundBrush)
             .verticalScroll(rememberScrollState()),
         contentAlignment = Alignment.TopCenter
     ) {
@@ -95,9 +89,20 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 620.dp)
-                .padding(horizontal = 24.dp, vertical = 28.dp),
+                .padding(horizontal = 24.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            AppBackButtonRow(
+                onBack = {
+                    triggerHaptic()
+                    if (hasChanges) {
+                        showDiscardDialog = true
+                    } else {
+                        onBack()
+                    }
+                }
+            )
+            Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = "Settings",
                 style = MaterialTheme.typography.headlineMedium,

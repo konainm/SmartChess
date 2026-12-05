@@ -1,5 +1,7 @@
 *.iml
 .gradle
+.buildcache
+.kotlin
 /local.properties
 /.idea/caches
 /.idea/libraries
@@ -12,4 +14,3 @@
 /captures
 .externalNativeBuild
 .cxx
-local.properties

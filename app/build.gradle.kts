@@ -33,9 +33,9 @@ android {
 
   buildTypes {
     release {
+      isShrinkResources = true
       optimization {
         enable = true
-        packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
       }
     }
   }
@@ -45,6 +45,7 @@ android {
   }
   buildFeatures {
     compose = true
+    buildConfig = true
   }
 }
 
@@ -57,24 +58,19 @@ dependencies {
   implementation(libs.androidx.compose.ui.tooling.preview)
   implementation(libs.androidx.core.ktx)
   implementation(libs.androidx.lifecycle.runtime.ktx)
-  
+
   // Navigation
   implementation("androidx.navigation:navigation-compose:2.8.0")
-  
+
   // DataStore
   implementation("androidx.datastore:datastore-preferences:1.3.0")
-  
-  // OkHttp for downloading engine
-  implementation("com.squareup.okhttp3:okhttp:4.12.0")
-  
+
   // Chesslib
   implementation("com.github.bhlangonijr:chesslib:1.3.3")
-  
+
+  // Google Nearby Connections for offline 2-player local multiplayer
+  implementation("com.google.android.gms:play-services-nearby:19.3.0")
+
   testImplementation(libs.junit)
-  androidTestImplementation(platform(libs.androidx.compose.bom))
-  androidTestImplementation(libs.androidx.compose.ui.test.junit4)
-  androidTestImplementation(libs.androidx.espresso.core)
-  androidTestImplementation(libs.androidx.junit)
-  debugImplementation(libs.androidx.compose.ui.test.manifest)
   debugImplementation(libs.androidx.compose.ui.tooling)
 }

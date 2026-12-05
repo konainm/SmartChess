@@ -32,6 +32,7 @@ class SettingsManager(private val context: Context) {
         val SHOW_CPU_USAGE = booleanPreferencesKey("show_cpu_usage")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val BOARD_STYLE = stringPreferencesKey("board_style")
+        val NEARBY_DISPLAY_NAME = stringPreferencesKey("nearby_display_name")
     }
 
     val hapticsEnabledFlow: Flow<Boolean> = context.dataStore.data
@@ -56,27 +57,31 @@ class SettingsManager(private val context: Context) {
             BoardStyle.entries.firstOrNull { it.name == raw } ?: BoardStyle.GREEN
         }
 
-    suspend fun setHapticsEnabled(enabled: Boolean) {
-        context.dataStore.edit { preferences ->
-            preferences[HAPTICS_ENABLED] = enabled
+    val nearbyDisplayNameFlow: Flow<String?> = context.dataStore.data
+        .map { preferences ->
+            preferences[NEARBY_DISPLAY_NAME]
+        }
+
+    suspend fun setNearbyDisplayName(name: String) {
+        val sanitized = PipeCodec.sanitizeLabel(name, 24)
+        if (sanitized.isNotEmpty()) {
+            context.dataStore.edit { preferences ->
+                preferences[NEARBY_DISPLAY_NAME] = sanitized
+            }
         }
     }
 
-    suspend fun setShowCpuUsage(enabled: Boolean) {
+    suspend fun updateAll(
+        hapticsEnabled: Boolean,
+        showCpuUsage: Boolean,
+        themeMode: ThemeMode,
+        boardStyle: BoardStyle
+    ) {
         context.dataStore.edit { preferences ->
-            preferences[SHOW_CPU_USAGE] = enabled
-        }
-    }
-
-    suspend fun setThemeMode(mode: ThemeMode) {
-        context.dataStore.edit { preferences ->
-            preferences[THEME_MODE] = mode.name
-        }
-    }
-
-    suspend fun setBoardStyle(style: BoardStyle) {
-        context.dataStore.edit { preferences ->
-            preferences[BOARD_STYLE] = style.name
+            preferences[HAPTICS_ENABLED] = hapticsEnabled
+            preferences[SHOW_CPU_USAGE] = showCpuUsage
+            preferences[THEME_MODE] = themeMode.name
+            preferences[BOARD_STYLE] = boardStyle.name
         }
     }
 }
