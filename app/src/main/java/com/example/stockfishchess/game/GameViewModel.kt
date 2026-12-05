@@ -477,19 +477,29 @@ class GameViewModel : ViewModel() {
     }
 
     fun resignPassAndPlayGame() {
-        if (_gameMode.value != GameMode.TWO_PLAYER || _isReplayMode.value || _isGameOver.value) return
-        val resigningSide = if (_board.value.sideToMove == Side.WHITE) "White" else "Black"
-        val winner = if (_board.value.sideToMove == Side.WHITE) "Black" else "White"
+        val mode = _gameMode.value
+        if ((mode != GameMode.TWO_PLAYER && mode != GameMode.ONE_PLAYER) || _isReplayMode.value || _isGameOver.value) {
+            return
+        }
+        val message = if (mode == GameMode.ONE_PLAYER) {
+            val winner = if (_playerSide.value == Side.WHITE) "Black" else "White"
+            "You resigned. $winner wins."
+        } else {
+            val resigningSide = if (_board.value.sideToMove == Side.WHITE) "White" else "Black"
+            val winner = if (_board.value.sideToMove == Side.WHITE) "Black" else "White"
+            "$resigningSide resigned. $winner wins."
+        }
         _isGameOver.value = true
         _isPassAndPlayResigned.value = true
-        _gameOverMessage.value = "$resigningSide resigned. $winner wins."
+        _gameOverMessage.value = message
         _hintMove.value = null
         _queuedPreMove.value = null
         timerManager.stop()
     }
 
     fun resumePassAndPlayGame() {
-        if (!_isPassAndPlayResigned.value || _gameMode.value != GameMode.TWO_PLAYER) return
+        val mode = _gameMode.value
+        if (!_isPassAndPlayResigned.value || (mode != GameMode.TWO_PLAYER && mode != GameMode.ONE_PLAYER)) return
         _isPassAndPlayResigned.value = false
         _isGameOver.value = false
         _gameOverMessage.value = ""

@@ -997,15 +997,7 @@ class MainActivity : ComponentActivity() {
                                                 nearbyConnectionManager.sendMessage(NearbyMessage.Resign)
                                                 gameViewModel.resignNearbyGame()
                                             }
-                                            GameMode.ONE_PLAYER -> {
-                                                searchToken++
-                                                stockfishEngine.stop()
-                                                gameViewModel.timerManager.stop()
-                                                gameViewModel.clearPreMove()
-                                                isEngineThinking = false
-                                                navController.popBackStack()
-                                            }
-                                            GameMode.TWO_PLAYER -> {
+                                            GameMode.ONE_PLAYER, GameMode.TWO_PLAYER -> {
                                                 searchToken++
                                                 stockfishEngine.stop()
                                                 isEngineThinking = false
@@ -1016,6 +1008,9 @@ class MainActivity : ComponentActivity() {
                                     onResumePassAndPlay = {
                                         playMoveFeedback()
                                         gameViewModel.resumePassAndPlayGame()
+                                        if (gameViewModel.gameMode.value == GameMode.ONE_PLAYER) {
+                                            triggerEngineMoveIfNeeded()
+                                        }
                                     },
                                     onNewGame = {
                                         playMoveFeedback()

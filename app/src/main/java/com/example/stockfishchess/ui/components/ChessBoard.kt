@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.sp
 import com.example.stockfishchess.R
 import com.example.stockfishchess.game.BoardPieceOrientation
 import com.example.stockfishchess.game.MoveClassification
+import com.example.stockfishchess.ui.theme.LocalAppColors
 import com.github.bhlangonijr.chesslib.Board
 import com.github.bhlangonijr.chesslib.Piece
 import com.github.bhlangonijr.chesslib.Side
@@ -78,8 +79,9 @@ fun ChessBoard(
     isFlipped: Boolean = false,
     boardStyle: com.example.stockfishchess.utils.BoardStyle = com.example.stockfishchess.utils.BoardStyle.GREEN
 ) {
-    val lightColor = Color(boardStyle.lightColor)
-    val darkColor = Color(boardStyle.darkColor)
+    val isDarkTheme = LocalAppColors.current.isDark
+    val lightColor = Color(boardStyle.resolvedLightColor(isDarkTheme))
+    val darkColor = Color(boardStyle.resolvedDarkColor(isDarkTheme))
     val selectedHighlight = Color(0x884EE2FF)
     val preMoveSelectedHighlight = Color(0xAAF07C7C)
     val preMoveLightHighlight = Color(0xFFF07C7C)

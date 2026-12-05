@@ -231,14 +231,16 @@ fun SettingsScreen(
                                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
                                             // Mini board preview
+                                            val previewLight = Color(style.resolvedLightColor(colors.isDark))
+                                            val previewDark = Color(style.resolvedDarkColor(colors.isDark))
                                             Row(modifier = Modifier.size(24.dp)) {
                                                 Column(modifier = Modifier.weight(1f)) {
-                                                    Box(modifier = Modifier.weight(1f).fillMaxWidth().background(Color(style.lightColor)))
-                                                    Box(modifier = Modifier.weight(1f).fillMaxWidth().background(Color(style.darkColor)))
+                                                    Box(modifier = Modifier.weight(1f).fillMaxWidth().background(previewLight))
+                                                    Box(modifier = Modifier.weight(1f).fillMaxWidth().background(previewDark))
                                                 }
                                                 Column(modifier = Modifier.weight(1f)) {
-                                                    Box(modifier = Modifier.weight(1f).fillMaxWidth().background(Color(style.darkColor)))
-                                                    Box(modifier = Modifier.weight(1f).fillMaxWidth().background(Color(style.lightColor)))
+                                                    Box(modifier = Modifier.weight(1f).fillMaxWidth().background(previewDark))
+                                                    Box(modifier = Modifier.weight(1f).fillMaxWidth().background(previewLight))
                                                 }
                                             }
                                             Text(

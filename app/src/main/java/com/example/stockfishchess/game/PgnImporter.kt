@@ -152,6 +152,8 @@ object PgnImporter {
             else -> "$moveLabel • Imported"
         }
 
+        val playedDate = parsePlayedDate(tags)
+
         return Result.success(
             SavedGame(
                 title = resolvedTitle,
@@ -170,9 +172,42 @@ object PgnImporter {
                 pieceOrientation = BoardPieceOrientation.FACE_WHITE,
                 whitePlayerName = whiteName,
                 blackPlayerName = blackName,
-                isImportedPgn = true
+                isImportedPgn = true,
+                playedDate = playedDate
             )
         )
+    }
+
+    internal fun parsePlayedDate(tags: Map<String, String>): String? {
+        val candidates = listOfNotNull(
+            tags["Date"],
+            tags["UTCDate"],
+            tags["EventDate"]
+        )
+        for (raw in candidates) {
+            formatPgnDate(raw)?.let { return it }
+        }
+        return null
+    }
+
+    private fun formatPgnDate(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed == "?" || trimmed.all { it == '?' || it == '.' || it == '-' || it == '/' }) {
+            return null
+        }
+        val parts = trimmed.split('.', '-', '/')
+        val year = parts.getOrNull(0)?.toIntOrNull()?.takeIf { it in 1000..2999 } ?: return null
+        val month = parts.getOrNull(1)?.toIntOrNull()?.takeIf { it in 1..12 }
+        val day = parts.getOrNull(2)?.toIntOrNull()?.takeIf { it in 1..31 }
+        val monthNames = arrayOf(
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+            "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+        )
+        return when {
+            month != null && day != null -> "${monthNames[month - 1]} $day, $year"
+            month != null -> "${monthNames[month - 1]} $year"
+            else -> year.toString()
+        }
     }
 
     /**

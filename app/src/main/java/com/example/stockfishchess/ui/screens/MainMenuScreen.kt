@@ -631,7 +631,7 @@ private fun HomeActionGrid(
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         BentoModeTile(
-            title = "Load Game",
+            title = "Saved Games",
             subtitle = when (savedGamesCount) {
                 0 -> "Saved matches"
                 1 -> "1 saved game"
@@ -651,7 +651,7 @@ private fun HomeActionGrid(
                 ) {
                     Icon(
                         imageVector = LoadFolderIcon,
-                        contentDescription = "Load Game",
+                        contentDescription = "Saved Games",
                         tint = colors.accent,
                         modifier = Modifier.size(21.dp)
                     )

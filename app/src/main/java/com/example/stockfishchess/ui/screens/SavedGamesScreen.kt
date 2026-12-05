@@ -296,7 +296,11 @@ fun SavedGamesScreen(
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    text = "Saved $savedDateText",
+                                    text = if (game.isImportedPgn && !game.playedDate.isNullOrBlank()) {
+                                        "Game Played: ${game.playedDate} • Saved: $savedDateText"
+                                    } else {
+                                        "Saved: $savedDateText"
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.textSecondary
                                 )

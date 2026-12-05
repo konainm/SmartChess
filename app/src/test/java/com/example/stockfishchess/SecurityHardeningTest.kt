@@ -129,6 +129,33 @@ class SecurityHardeningTest {
             1. e4
         """.trimIndent()
         assertTrue(PgnImporter.parseToSavedGame(badFenPgn).isFailure)
+
+        // Imported PGN extracts played date cleanly from Date / UTCDate tags and persists it
+        val datedPgn = """
+            [Event "Casual"]
+            [Date "2024.06.15"]
+            [White "Alice"]
+            [Black "Bob"]
+            1. e4 e5 1-0
+        """.trimIndent()
+        val parsedDated = PgnImporter.parseToSavedGame(datedPgn).getOrThrow()
+        assertEquals("Jun 15, 2024", parsedDated.playedDate)
+        val roundTripped = com.example.stockfishchess.game.SavedGamesCodec.decode(
+            com.example.stockfishchess.game.SavedGamesCodec.encode(listOf(parsedDated))
+        )
+        assertEquals("Jun 15, 2024", roundTripped.first().playedDate)
+
+        // Fallback to UTCDate when Date is unknown, and null when no valid date exists
+        val utcFallback = PgnImporter.parseToSavedGame(
+            "[Date \"????.??.??\"]\n[UTCDate \"2023.11.03\"]\n1. e4 e5 *"
+        ).getOrThrow()
+        assertEquals("Nov 3, 2023", utcFallback.playedDate)
+
+        val yearOnly = PgnImporter.parseToSavedGame("[Date \"1972.??.??\"]\n1. e4 e5 *").getOrThrow()
+        assertEquals("1972", yearOnly.playedDate)
+
+        val unknownDate = PgnImporter.parseToSavedGame("[Date \"????.??.??\"]\n1. e4 e5 *").getOrThrow()
+        assertNull(unknownDate.playedDate)
     }
 
     @Test

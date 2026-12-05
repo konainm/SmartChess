@@ -18,12 +18,31 @@ enum class ThemeMode(val label: String) {
     DARK("Dark")
 }
 
-enum class BoardStyle(val label: String, val lightColor: Long, val darkColor: Long) {
+enum class BoardStyle(
+    val label: String,
+    val lightColor: Long,
+    val darkColor: Long,
+    val darkThemeLightColor: Long = lightColor,
+    val darkThemeDarkColor: Long = darkColor
+) {
     GREEN("Green", 0xFFEBECD0, 0xFF739552),
     BLUE("Blue", 0xFFdee3e6, 0xFF8ca2ad),
     WOOD("Wood", 0xFFf0d9b5, 0xFFb58863),
     BROWN("Brown", 0xFFEFE9E1, 0xFF9E7C65),
-    PURPLE("Purple", 0xFFDED0F1, 0xFF9C7CC6)
+    PURPLE("Purple", 0xFFDED0F1, 0xFF9C7CC6),
+    BLACK_WHITE(
+        label = "Black & White",
+        lightColor = 0xFFF2F3F5,
+        darkColor = 0xFF7D828A,
+        darkThemeLightColor = 0xFFE4E6EA,
+        darkThemeDarkColor = 0xFF6B7078
+    );
+
+    fun resolvedLightColor(isDarkTheme: Boolean): Long =
+        if (isDarkTheme) darkThemeLightColor else lightColor
+
+    fun resolvedDarkColor(isDarkTheme: Boolean): Long =
+        if (isDarkTheme) darkThemeDarkColor else darkColor
 }
 
 class SettingsManager(private val context: Context) {

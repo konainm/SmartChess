@@ -218,37 +218,6 @@ private val ExportShareMenuIcon: ImageVector by lazy {
     }.build()
 }
 
-private val SwapSidesMenuIcon: ImageVector by lazy {
-    ImageVector.Builder(
-        name = "SwapSidesMenu",
-        defaultWidth = 24.dp,
-        defaultHeight = 24.dp,
-        viewportWidth = 24f,
-        viewportHeight = 24f
-    ).apply {
-        path(fill = SolidColor(Color.White)) {
-            // Up arrow (left)
-            moveTo(9f, 3f)
-            lineTo(5f, 7f)
-            horizontalLineTo(8f)
-            verticalLineTo(14f)
-            horizontalLineTo(10f)
-            verticalLineTo(7f)
-            horizontalLineTo(13f)
-            close()
-            // Down arrow (right)
-            moveTo(16f, 17f)
-            verticalLineTo(10f)
-            horizontalLineTo(14f)
-            verticalLineTo(17f)
-            horizontalLineTo(11f)
-            lineTo(15f, 21f)
-            lineTo(19f, 17f)
-            close()
-        }
-    }.build()
-}
-
 @Composable
 fun GameScreen(
     viewModel: GameViewModel,
@@ -689,14 +658,11 @@ fun GameScreen(
                             GameOverflowMenu(
                                 expanded = showOverflowMenu,
                                 showSaveOption = !isReplayMode,
-                                showSwapSidesOption = gameMode == GameMode.ONE_PLAYER && !isReplayMode && !isGameOver,
-                                nextPlayerSideLabel = if (playerSide == Side.WHITE) "Black" else "White",
                                 onExpand = {
                                     onNavigationOrUndo()
                                     showOverflowMenu = true
                                 },
                                 onDismiss = { showOverflowMenu = false },
-                                onSwapSidesClick = handleSwapSides,
                                 onSaveClick = {
                                     showOverflowMenu = false
                                     onNavigationOrUndo()
@@ -882,14 +848,11 @@ fun GameScreen(
                             GameOverflowMenu(
                                 expanded = showOverflowMenu,
                                 showSaveOption = !isReplayMode,
-                                showSwapSidesOption = gameMode == GameMode.ONE_PLAYER && !isReplayMode && !isGameOver,
-                                nextPlayerSideLabel = if (playerSide == Side.WHITE) "Black" else "White",
                                 onExpand = {
                                     onNavigationOrUndo()
                                     showOverflowMenu = true
                                 },
                                 onDismiss = { showOverflowMenu = false },
-                                onSwapSidesClick = handleSwapSides,
                                 onSaveClick = {
                                     showOverflowMenu = false
                                     onNavigationOrUndo()
@@ -1173,7 +1136,7 @@ fun GameScreen(
                     when {
                         isPlayPositionSession -> "Stop playing this position and return to the game viewer?"
                         isNearbyMode -> "Are you sure you want to resign? $opponentName will win this match."
-                        gameMode == GameMode.ONE_PLAYER -> "Are you sure you want to resign and return to the previous screen?"
+                        gameMode == GameMode.ONE_PLAYER -> "Are you sure you want to resign? The game and clocks will stop."
                         else -> "Are you sure ${if (displayedBoard.sideToMove == Side.WHITE) "White" else "Black"} wants to resign? The game and clocks will stop."
                     }
                 )
@@ -1574,11 +1537,8 @@ fun GameScreen(
 private fun GameOverflowMenu(
     expanded: Boolean,
     showSaveOption: Boolean,
-    showSwapSidesOption: Boolean = false,
-    nextPlayerSideLabel: String = "Black",
     onExpand: () -> Unit,
     onDismiss: () -> Unit,
-    onSwapSidesClick: () -> Unit = {},
     onSaveClick: () -> Unit,
     onExportPgnClick: () -> Unit
 ) {
@@ -1600,49 +1560,6 @@ private fun GameOverflowMenu(
             shadowElevation = 10.dp,
             modifier = Modifier.widthIn(min = 228.dp)
         ) {
-            if (showSwapSidesOption) {
-                DropdownMenuItem(
-                    leadingIcon = {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(
-                                    if (colors.isDark) Color(0x284EE2FF) else Color(0x1A1A56DB)
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = SwapSidesMenuIcon,
-                                contentDescription = null,
-                                tint = colors.accent,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    },
-                    text = {
-                        Column(modifier = Modifier.padding(vertical = 2.dp)) {
-                            Text(
-                                text = "Swap Sides & Move",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.textPrimary
-                            )
-                            Text(
-                                text = "Play as $nextPlayerSideLabel from here",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.textSecondary
-                            )
-                        }
-                    },
-                    onClick = onSwapSidesClick,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
-                )
-                HorizontalDivider(
-                    color = colors.divider,
-                    modifier = Modifier.padding(horizontal = 12.dp)
-                )
-            }
             if (showSaveOption) {
                 DropdownMenuItem(
                     leadingIcon = {

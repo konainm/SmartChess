@@ -42,7 +42,8 @@ data class SavedGame(
     val whitePlayerName: String,
     val blackPlayerName: String,
     val isImportedPgn: Boolean = false,
-    val timeIncrementSeconds: Int = 0
+    val timeIncrementSeconds: Int = 0,
+    val playedDate: String? = null
 ) {
     fun toStandardPgn(): String {
         val safeFen = if (initialFen.isNotBlank() &&
@@ -107,7 +108,8 @@ object SavedGamesCodec {
                 PipeCodec.escape(game.whitePlayerName),
                 PipeCodec.escape(game.blackPlayerName),
                 if (game.isImportedPgn) "1" else "0",
-                game.timeIncrementSeconds.coerceIn(0, TimeControls.MAX_INCREMENT_SECONDS).toString()
+                game.timeIncrementSeconds.coerceIn(0, TimeControls.MAX_INCREMENT_SECONDS).toString(),
+                PipeCodec.escape(game.playedDate.orEmpty())
             )
             sb.append(fields.joinToString("|")).append('\n')
         }
@@ -152,6 +154,9 @@ object SavedGamesCodec {
             val isImportedPgn = parts.getOrNull(17) == "1"
             val timeIncrementSeconds = (parts.getOrNull(18)?.toIntOrNull() ?: 0)
                 .coerceIn(0, TimeControls.MAX_INCREMENT_SECONDS)
+            val playedDate = parts.getOrNull(19)
+                ?.let { PipeCodec.unescape(it).trim() }
+                ?.takeIf { it.isNotEmpty() }
 
             result.add(
                 SavedGame(
@@ -173,7 +178,8 @@ object SavedGamesCodec {
                     whitePlayerName = whiteName,
                     blackPlayerName = blackName,
                     isImportedPgn = isImportedPgn,
-                    timeIncrementSeconds = timeIncrementSeconds
+                    timeIncrementSeconds = timeIncrementSeconds,
+                    playedDate = playedDate
                 )
             )
         }
