@@ -231,6 +231,7 @@ fun GameScreen(
     onBackToMenu: () -> Unit,
     onMoveMade: () -> Unit,
     onNavigationOrUndo: () -> Unit = {},
+    onUndoMove: () -> Unit = {},
     onResignConfirmed: () -> Unit = {},
     onResumePassAndPlay: () -> Unit = {},
     onNewGame: () -> Unit = {},
@@ -255,6 +256,7 @@ fun GameScreen(
     val gameMode by viewModel.gameMode.collectAsState()
     val playerSide by viewModel.playerSide.collectAsState()
 
+    val liveBoard by viewModel.board.collectAsState()
     val displayedBoard by viewModel.displayedBoard.collectAsState()
     val displayedBoardFen by viewModel.displayedBoardFen.collectAsState()
     val moveHistory by viewModel.moveHistory.collectAsState()
@@ -526,6 +528,9 @@ fun GameScreen(
         }
     }
 
+    val canUndo = moveHistory.isNotEmpty() &&
+        !(gameMode == GameMode.ONE_PLAYER && moveHistory.size == 1 && liveBoard.sideToMove == playerSide)
+
     val lastMove = if (currentViewIndex > 0) moveHistory.getOrNull(currentViewIndex - 1) else null
     val legalTargetSquares = remember(displayedBoardFen, selectedSquare, isPlayersTurn, isEngineThinking, canPreMoveNow, playerSide) {
         when {
@@ -733,6 +738,7 @@ fun GameScreen(
                         isPlayPositionSession = isPlayPositionSession,
                         isReplayMode = isReplayMode,
                         isEngineMode = gameMode == GameMode.ONE_PLAYER,
+                        canUndo = canUndo,
                         canResumeFromReplay = canResumeFromReplay,
                         canPlayPosition = isReplayMode && !isDisplayedPositionTerminal,
                         canShowBestMove = isReplayMode && !isDisplayedPositionTerminal && !isEngineThinking,
@@ -749,8 +755,7 @@ fun GameScreen(
                         },
                         onUndo = {
                             selectedSquare = null
-                            viewModel.undoMove()
-                            onNavigationOrUndo()
+                            onUndoMove()
                         },
                         onSwapSides = handleSwapSides,
                         onOfferDraw = {
@@ -950,6 +955,7 @@ fun GameScreen(
                         isPlayPositionSession = isPlayPositionSession,
                         isReplayMode = isReplayMode,
                         isEngineMode = gameMode == GameMode.ONE_PLAYER,
+                        canUndo = canUndo,
                         canResumeFromReplay = canResumeFromReplay,
                         canPlayPosition = isReplayMode && !isDisplayedPositionTerminal,
                         canShowBestMove = isReplayMode && !isDisplayedPositionTerminal && !isEngineThinking,
@@ -966,8 +972,7 @@ fun GameScreen(
                         },
                         onUndo = {
                             selectedSquare = null
-                            viewModel.undoMove()
-                            onNavigationOrUndo()
+                            onUndoMove()
                         },
                         onSwapSides = handleSwapSides,
                         onOfferDraw = {
@@ -1850,6 +1855,7 @@ private fun GameControlRow(
     isPlayPositionSession: Boolean = false,
     isReplayMode: Boolean = false,
     isEngineMode: Boolean = false,
+    canUndo: Boolean = false,
     canResumeFromReplay: Boolean = false,
     canPlayPosition: Boolean = false,
     canShowBestMove: Boolean = false,
@@ -2107,7 +2113,7 @@ private fun GameControlRow(
             } else {
                 ElevatedButton(
                     onClick = onUndo,
-                    enabled = moveHistorySize > 0 && !isEngineThinking,
+                    enabled = canUndo,
                     shape = RoundedCornerShape(12.dp),
                     colors = controlButtonColors,
                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),

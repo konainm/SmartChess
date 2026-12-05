@@ -981,6 +981,15 @@ class MainActivity : ComponentActivity() {
                                     onNavigationOrUndo = {
                                         playMoveFeedback()
                                     },
+                                    onUndoMove = {
+                                        playMoveFeedback()
+                                        if (isEngineThinking) {
+                                            searchToken++
+                                            stockfishEngine.stop()
+                                            isEngineThinking = false
+                                        }
+                                        gameViewModel.undoMove()
+                                    },
                                     onResignConfirmed = {
                                         playMoveFeedback()
                                         if (gameViewModel.isPlayPositionSession.value) {

@@ -824,7 +824,12 @@ class GameViewModel : ViewModel() {
     fun undoMove() {
         if (_gameMode.value == GameMode.NEARBY_TWO_PLAYER || _isReplayMode.value) return
         if (moves.isNotEmpty()) {
-            val movesToUndo = if (_gameMode.value == GameMode.ONE_PLAYER && _board.value.sideToMove == _playerSide.value) 2 else 1
+            val isOnePlayer = _gameMode.value == GameMode.ONE_PLAYER
+            val isPlayersTurn = _board.value.sideToMove == _playerSide.value
+            // Do not allow undoing when only the engine's opening move is on the board
+            if (isOnePlayer && isPlayersTurn && moves.size == 1) return
+
+            val movesToUndo = if (isOnePlayer && isPlayersTurn) 2 else 1
             
             repeat(movesToUndo) {
                 if (moves.isNotEmpty()) {
