@@ -59,7 +59,7 @@ object FenValidator {
         if (halfMove == null || halfMove !in 0..500) {
             return "FEN has an invalid half-move clock."
         }
-        if (fullMove == null || fullMove !in 1..10_000) {
+        if (fullMove == null || fullMove !in 0..10_000) {
             return "FEN has an invalid full-move number."
         }
 

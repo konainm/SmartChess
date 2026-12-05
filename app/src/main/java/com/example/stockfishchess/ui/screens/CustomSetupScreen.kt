@@ -101,12 +101,16 @@ internal fun validateKingPlacement(board: Board, pieceToPlace: Piece, targetSqua
     return null
 }
 
-internal fun validateStartPosition(board: Board, sideToMove: Side): String? {
+internal fun buildCustomSetupFen(board: Board, sideToMove: Side): String {
     val fenParts = board.fen.split(" ").toMutableList()
-    if (fenParts.size >= 2) {
-        fenParts[1] = if (sideToMove == Side.WHITE) "w" else "b"
-    }
-    val candidateFen = fenParts.joinToString(" ")
+    val placement = fenParts.getOrNull(0) ?: "8/8/8/8/8/8/8/8"
+    val activeColor = if (sideToMove == Side.WHITE) "w" else "b"
+    val fullMove = (fenParts.getOrNull(5)?.toIntOrNull() ?: 1).coerceAtLeast(1)
+    return "$placement $activeColor - - 0 $fullMove"
+}
+
+internal fun validateStartPosition(board: Board, sideToMove: Side): String? {
+    val candidateFen = buildCustomSetupFen(board, sideToMove)
     return com.example.stockfishchess.game.FenValidator.validate(candidateFen)
 }
 
@@ -269,11 +273,7 @@ fun CustomSetupScreen(
                                 setupErrorMessage = startError
                                 onFeedback()
                             } else {
-                                val fenParts = board.fen.split(" ").toMutableList()
-                                if (fenParts.size >= 2) {
-                                    fenParts[1] = if (sideToMove == Side.WHITE) "w" else "b"
-                                }
-                                val finalFen = fenParts.joinToString(" ")
+                                val finalFen = buildCustomSetupFen(board, sideToMove)
                                 val playerColor = if (isEngineNext) sideToMove.flip() else sideToMove
                                 onStartGame(finalFen, playerColor, selectedElo.toInt())
                             }
@@ -371,11 +371,7 @@ fun CustomSetupScreen(
                                 setupErrorMessage = startError
                                 onFeedback()
                             } else {
-                                val fenParts = board.fen.split(" ").toMutableList()
-                                if (fenParts.size >= 2) {
-                                    fenParts[1] = if (sideToMove == Side.WHITE) "w" else "b"
-                                }
-                                val finalFen = fenParts.joinToString(" ")
+                                val finalFen = buildCustomSetupFen(board, sideToMove)
                                 val playerColor = if (isEngineNext) sideToMove.flip() else sideToMove
                                 onStartGame(finalFen, playerColor, selectedElo.toInt())
                             }

@@ -41,6 +41,18 @@ class SecurityHardeningTest {
     }
 
     @Test
+    fun customSetupClearedBoardProducesValidNormalizedFen() {
+        val board = com.github.bhlangonijr.chesslib.Board().apply { clear() }
+        board.setPiece(com.github.bhlangonijr.chesslib.Piece.WHITE_KING, com.github.bhlangonijr.chesslib.Square.E1)
+        board.setPiece(com.github.bhlangonijr.chesslib.Piece.BLACK_KING, com.github.bhlangonijr.chesslib.Square.E8)
+        board.setPiece(com.github.bhlangonijr.chesslib.Piece.WHITE_ROOK, com.github.bhlangonijr.chesslib.Square.A1)
+
+        assertNull(com.example.stockfishchess.ui.screens.validateStartPosition(board, Side.WHITE))
+        val fen = com.example.stockfishchess.ui.screens.buildCustomSetupFen(board, Side.WHITE)
+        assertTrue(fen.endsWith(" w - - 0 1"))
+    }
+
+    @Test
     fun pgnImporterRejectsOversizedAndMaliciousTagsInLinearTime() {
         val oversized = "1. e4 e5 ".repeat(40_000)
         assertTrue(PgnImporter.parseToSavedGame(oversized).isFailure)

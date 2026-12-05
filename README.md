@@ -2,6 +2,12 @@
 
 An offline Android chess app built with Jetpack Compose and an embedded native C++ **Stockfish 19** engine running on-device via JNI.
 
+## Download
+
+Grab the latest Android APK directly from the [Releases page](https://github.com/konainm/SmartChess/releases/latest) (or via [direct download](https://github.com/konainm/SmartChess/releases/latest/download/SmartChess.apk)).
+
+The APK is automatically tested and rebuilt via GitHub Actions on every push to `main`.
+
 ## Features
 
 ### Game Modes
