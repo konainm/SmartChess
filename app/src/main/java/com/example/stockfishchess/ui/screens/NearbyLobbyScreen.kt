@@ -13,12 +13,14 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -52,6 +54,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -146,17 +149,22 @@ fun NearbyLobbyScreen(
         connectionState is NearbyConnectionState.Connecting ||
         connectionState is NearbyConnectionState.ConfirmingConnection
 
-    Box(
+    val fontScale = LocalDensity.current.fontScale
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
         contentAlignment = Alignment.TopCenter
     ) {
+        val horizontalPadding = if (maxWidth < 360.dp) 14.dp else 24.dp
+        val stackTwoColOptions = fontScale >= 1.5f && maxWidth < 360.dp
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 620.dp)
-                .padding(horizontal = 24.dp, vertical = 20.dp),
+                .padding(horizontal = horizontalPadding, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             AppBackButtonRow(
@@ -224,9 +232,9 @@ fun NearbyLobbyScreen(
                                     containerColor = colors.buttonPrimaryBg,
                                     contentColor = Color.White
                                 ),
-                                modifier = Modifier.weight(1f).height(48.dp)
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                             ) {
-                                Text("Grant Permissions", fontWeight = FontWeight.SemiBold)
+                                Text("Grant Permissions", fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
                             }
                             if (permissionDeniedOnce) {
                                 TextButton(
@@ -332,43 +340,87 @@ fun NearbyLobbyScreen(
             Spacer(modifier = Modifier.height(16.dp))
 
             // Role Selector (Host / Join)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                listOf(
-                    LobbyRole.HOST to "Host Game",
-                    LobbyRole.JOIN to "Join Game"
-                ).forEach { (role, label) ->
-                    val isSelected = selectedRole == role
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable(enabled = !isBusy) {
-                                if (selectedRole != role) {
-                                    onFeedback()
-                                    connectionManager.clearError()
-                                    selectedRole = role
-                                }
-                            },
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (isSelected) colors.chipSelectedBg else colors.chipUnselectedBg,
-                        border = BorderStroke(
-                            width = if (isSelected) 1.5.dp else 1.dp,
-                            color = if (isSelected) colors.chipSelectedBorder else colors.chipUnselectedBorder
-                        )
-                    ) {
-                        Box(
-                            modifier = Modifier.padding(vertical = 14.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isSelected) Color.White else colors.textBody
+            val roleOptions = listOf(
+                LobbyRole.HOST to "Host Game",
+                LobbyRole.JOIN to "Join Game"
+            )
+            if (stackTwoColOptions) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    roleOptions.forEach { (role, label) ->
+                        val isSelected = selectedRole == role
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(enabled = !isBusy) {
+                                    if (selectedRole != role) {
+                                        onFeedback()
+                                        connectionManager.clearError()
+                                        selectedRole = role
+                                    }
+                                },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isSelected) colors.chipSelectedBg else colors.chipUnselectedBg,
+                            border = BorderStroke(
+                                width = if (isSelected) 1.5.dp else 1.dp,
+                                color = if (isSelected) colors.chipSelectedBorder else colors.chipUnselectedBorder
                             )
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(vertical = 14.dp, horizontal = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSelected) Color.White else colors.textBody,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    roleOptions.forEach { (role, label) ->
+                        val isSelected = selectedRole == role
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(enabled = !isBusy) {
+                                    if (selectedRole != role) {
+                                        onFeedback()
+                                        connectionManager.clearError()
+                                        selectedRole = role
+                                    }
+                                },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isSelected) colors.chipSelectedBg else colors.chipUnselectedBg,
+                            border = BorderStroke(
+                                width = if (isSelected) 1.5.dp else 1.dp,
+                                color = if (isSelected) colors.chipSelectedBorder else colors.chipUnselectedBorder
+                            )
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(vertical = 14.dp, horizontal = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSelected) Color.White else colors.textBody,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
                         }
                     }
                 }
@@ -416,9 +468,9 @@ fun NearbyLobbyScreen(
                                 containerColor = Color(0xFFB3261E),
                                 contentColor = Color.White
                             ),
-                            modifier = Modifier.fillMaxWidth().height(54.dp)
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp)
                         ) {
-                            Text("Stop Hosting", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text("Stop Hosting", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
                         }
                     }
 
@@ -453,9 +505,9 @@ fun NearbyLobbyScreen(
                                 containerColor = colors.buttonPrimaryBg,
                                 contentColor = Color.White
                             ),
-                            modifier = Modifier.fillMaxWidth().height(56.dp)
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)
                         ) {
-                            Text("Start Hosting", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text("Start Hosting", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
                         }
                     }
                 }
@@ -481,9 +533,9 @@ fun NearbyLobbyScreen(
                                 containerColor = colors.chipUnselectedBg,
                                 contentColor = colors.textPrimary
                             ),
-                            modifier = Modifier.fillMaxWidth().height(54.dp)
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp)
                         ) {
-                            Text("Stop Scanning", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text("Stop Scanning", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
                         }
                     }
 
@@ -503,9 +555,9 @@ fun NearbyLobbyScreen(
                                 containerColor = Color(0xFFB3261E),
                                 contentColor = Color.White
                             ),
-                            modifier = Modifier.fillMaxWidth().height(54.dp)
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp)
                         ) {
-                            Text("Cancel", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text("Cancel", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
                         }
                     }
 
@@ -556,9 +608,9 @@ fun NearbyLobbyScreen(
                                 containerColor = colors.buttonPrimaryBg,
                                 contentColor = Color.White
                             ),
-                            modifier = Modifier.fillMaxWidth().height(56.dp)
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)
                         ) {
-                            Text("Scan for Nearby Games", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text("Scan for Nearby Games", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
                         }
                     }
                 }
@@ -587,7 +639,12 @@ fun NearbyLobbyScreen(
                 )
             },
             text = {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                ) {
                     if (confirming.localAccepted) {
                         Surface(
                             shape = RoundedCornerShape(999.dp),
@@ -650,11 +707,12 @@ fun NearbyLobbyScreen(
                     ) {
                         Text(
                             text = confirming.authDigits,
-                            fontSize = 28.sp,
+                            fontSize = if (fontScale >= 1.5f) 22.sp else 28.sp,
                             fontWeight = FontWeight.ExtraBold,
-                            letterSpacing = 6.sp,
+                            letterSpacing = if (fontScale >= 1.4f) 3.sp else 6.sp,
                             color = colors.accent,
-                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp)
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
                         )
                     }
                     if (!confirming.localAccepted) {
@@ -762,62 +820,127 @@ private fun HostConfigSection(
                 color = colors.textPrimary
             )
             Spacer(modifier = Modifier.height(14.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                HostColorChoice.entries.forEach { choice ->
-                    val isSelected = selectedHostColor == choice
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(enabled = enabled) { onHostColorChange(choice) },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isSelected) colors.chipSelectedBg else colors.chipUnselectedBg,
-                        border = BorderStroke(
-                            width = if (isSelected) 1.5.dp else 1.dp,
-                            color = if (isSelected) colors.chipSelectedBorder else colors.chipUnselectedBorder
-                        )
+            val hostFontScale = LocalDensity.current.fontScale
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val stackColorChoices = hostFontScale >= 1.25f || maxWidth < 310.dp
+                if (stackColorChoices) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            Box(
+                        HostColorChoice.entries.forEach { choice ->
+                            val isSelected = selectedHostColor == choice
+                            Surface(
                                 modifier = Modifier
-                                    .size(24.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(Color(0xFF93A8D6))
-                                    .border(1.dp, Color(0x44FFFFFF), RoundedCornerShape(6.dp)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Image(
-                                    painter = painterResource(
-                                        id = when (choice) {
-                                            HostColorChoice.WHITE -> R.drawable.piece_wk
-                                            HostColorChoice.BLACK -> R.drawable.piece_bk
-                                            HostColorChoice.RANDOM -> R.drawable.piece_rk
-                                        }
-                                    ),
-                                    contentDescription = "${choice.label} King",
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier.size(19.dp)
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(enabled = enabled) { onHostColorChange(choice) },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isSelected) colors.chipSelectedBg else colors.chipUnselectedBg,
+                                border = BorderStroke(
+                                    width = if (isSelected) 1.5.dp else 1.dp,
+                                    color = if (isSelected) colors.chipSelectedBorder else colors.chipUnselectedBorder
                                 )
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(Color(0xFF93A8D6))
+                                            .border(1.dp, Color(0x44FFFFFF), RoundedCornerShape(6.dp)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Image(
+                                            painter = painterResource(
+                                                id = when (choice) {
+                                                    HostColorChoice.WHITE -> R.drawable.piece_wk
+                                                    HostColorChoice.BLACK -> R.drawable.piece_bk
+                                                    HostColorChoice.RANDOM -> R.drawable.piece_rk
+                                                }
+                                            ),
+                                            contentDescription = "${choice.label} King",
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = choice.label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isSelected) Color.White else colors.textBody
+                                    )
+                                }
                             }
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                text = choice.label,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isSelected) Color.White else colors.textBody,
-                                maxLines = 1,
-                                softWrap = false
-                            )
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        HostColorChoice.entries.forEach { choice ->
+                            val isSelected = selectedHostColor == choice
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(enabled = enabled) { onHostColorChange(choice) },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isSelected) colors.chipSelectedBg else colors.chipUnselectedBg,
+                                border = BorderStroke(
+                                    width = if (isSelected) 1.5.dp else 1.dp,
+                                    color = if (isSelected) colors.chipSelectedBorder else colors.chipUnselectedBorder
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 6.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(Color(0xFF93A8D6))
+                                            .border(1.dp, Color(0x44FFFFFF), RoundedCornerShape(6.dp)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Image(
+                                            painter = painterResource(
+                                                id = when (choice) {
+                                                    HostColorChoice.WHITE -> R.drawable.piece_wk
+                                                    HostColorChoice.BLACK -> R.drawable.piece_bk
+                                                    HostColorChoice.RANDOM -> R.drawable.piece_rk
+                                                }
+                                            ),
+                                            contentDescription = "${choice.label} King",
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = choice.label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isSelected) Color.White else colors.textBody,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -843,34 +966,76 @@ private fun HostConfigSection(
                 color = colors.textPrimary
             )
             Spacer(modifier = Modifier.height(14.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                listOf(true to "Allow Hints", false to "No Hints").forEach { (optionEnabled, label) ->
-                    val isSelected = allowHints == optionEnabled
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(enabled = enabled) { onAllowHintsChange(optionEnabled) },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isSelected) colors.chipSelectedBg else colors.chipUnselectedBg,
-                        border = BorderStroke(
-                            width = if (isSelected) 1.5.dp else 1.dp,
-                            color = if (isSelected) colors.chipSelectedBorder else colors.chipUnselectedBorder
-                        )
+            val hintsFontScale = LocalDensity.current.fontScale
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val stackHints = hintsFontScale >= 1.5f && maxWidth < 310.dp
+                val hintChoices = listOf(true to "Allow Hints", false to "No Hints")
+                if (stackHints) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Box(
-                            modifier = Modifier.padding(vertical = 12.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isSelected) Color.White else colors.textBody
-                            )
+                        hintChoices.forEach { (optionEnabled, label) ->
+                            val isSelected = allowHints == optionEnabled
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(enabled = enabled) { onAllowHintsChange(optionEnabled) },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isSelected) colors.chipSelectedBg else colors.chipUnselectedBg,
+                                border = BorderStroke(
+                                    width = if (isSelected) 1.5.dp else 1.dp,
+                                    color = if (isSelected) colors.chipSelectedBorder else colors.chipUnselectedBorder
+                                )
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(vertical = 12.dp, horizontal = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isSelected) Color.White else colors.textBody,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        hintChoices.forEach { (optionEnabled, label) ->
+                            val isSelected = allowHints == optionEnabled
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(enabled = enabled) { onAllowHintsChange(optionEnabled) },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isSelected) colors.chipSelectedBg else colors.chipUnselectedBg,
+                                border = BorderStroke(
+                                    width = if (isSelected) 1.5.dp else 1.dp,
+                                    color = if (isSelected) colors.chipSelectedBorder else colors.chipUnselectedBorder
+                                )
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isSelected) Color.White else colors.textBody,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
                         }
                     }
                 }

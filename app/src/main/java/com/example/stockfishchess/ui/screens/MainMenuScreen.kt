@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -49,6 +50,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -249,7 +251,10 @@ fun MainMenuScreen(
     val glowPulseProvider: () -> Float = { glowPulseState.value }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val isWideLayout = maxWidth > maxHeight && maxWidth >= 560.dp
+        val availableWidth = maxWidth
+        val fontScale = LocalDensity.current.fontScale
+        val isWideLayout = availableWidth > maxHeight && availableWidth >= 560.dp
+        val stackBentoTiles = fontScale >= 1.35f || availableWidth < 340.dp
 
         // Subtle ambient chessboard grid + radial aura backdrop (zero composition-phase redraws)
         AmbientChessBackdrop(
@@ -259,34 +264,35 @@ fun MainMenuScreen(
         )
 
         if (isWideLayout) {
-            val needsScroll = maxHeight < 420.dp
+            val needsScroll = maxHeight < 460.dp || fontScale >= 1.15f
+            val wideLogoSize = minOf(maxHeight - 100.dp, 216.dp).coerceAtLeast(130.dp)
             Row(
                 modifier = Modifier
                     .fillMaxSize()
                     .then(if (needsScroll) Modifier.verticalScroll(rememberScrollState()) else Modifier)
-                    .padding(horizontal = 28.dp, vertical = 18.dp),
-                horizontalArrangement = Arrangement.spacedBy(28.dp),
+                    .padding(horizontal = 24.dp, vertical = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(24.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(
                     modifier = Modifier
-                        .weight(0.95f)
-                        .fillMaxHeight(),
+                        .weight(0.9f)
+                        .then(if (!needsScroll) Modifier.fillMaxHeight() else Modifier),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
                     HeroMedallion(
-                        logoSize = 216.dp,
+                        logoSize = wideLogoSize,
                         glowPulseProvider = glowPulseProvider
                     )
-                    Spacer(modifier = Modifier.height(18.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
                     FooterCredits()
                 }
 
                 Column(
                     modifier = Modifier
-                        .weight(1.15f)
-                        .fillMaxHeight(),
+                        .weight(1.2f)
+                        .then(if (!needsScroll) Modifier.fillMaxHeight() else Modifier),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
@@ -297,24 +303,26 @@ fun MainMenuScreen(
                         onLoadGameClick = onLoadGameClick,
                         onCustomSetupClick = onCustomSetupClick,
                         onSettingsClick = onSettingsClick,
-                        savedGamesCount = savedGamesCount
+                        savedGamesCount = savedGamesCount,
+                        stackBentoTiles = fontScale >= 1.35f || (availableWidth * 0.55f) < 340.dp
                     )
                 }
             }
         } else {
-            val needsScroll = maxHeight < 700.dp
+            val needsScroll = maxHeight < 720.dp || fontScale >= 1.15f || stackBentoTiles
             val targetLogoSize = when {
-                maxHeight < 640.dp -> 170.dp
-                maxHeight < 760.dp -> 212.dp
-                else -> 248.dp
+                fontScale >= 1.4f || maxHeight < 640.dp -> 150.dp
+                maxHeight < 760.dp -> 200.dp
+                else -> 240.dp
             }
-            val logoSize = minOf(maxWidth - 64.dp, targetLogoSize)
+            val logoSize = minOf(maxWidth - 64.dp, targetLogoSize).coerceAtLeast(120.dp)
+            val horizontalPadding = if (maxWidth < 360.dp) 14.dp else 20.dp
 
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .then(if (needsScroll) Modifier.verticalScroll(rememberScrollState()) else Modifier)
-                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                    .padding(horizontal = horizontalPadding, vertical = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 // Hero medallion centered in available upper space
@@ -344,7 +352,8 @@ fun MainMenuScreen(
                         onLoadGameClick = onLoadGameClick,
                         onCustomSetupClick = onCustomSetupClick,
                         onSettingsClick = onSettingsClick,
-                        savedGamesCount = savedGamesCount
+                        savedGamesCount = savedGamesCount,
+                        stackBentoTiles = stackBentoTiles
                     )
 
                     Spacer(modifier = Modifier.height(18.dp))
@@ -485,7 +494,8 @@ private fun HomeActionGrid(
     onLoadGameClick: () -> Unit,
     onCustomSetupClick: () -> Unit,
     onSettingsClick: () -> Unit,
-    savedGamesCount: Int
+    savedGamesCount: Int,
+    stackBentoTiles: Boolean = false
 ) {
     val colors = LocalAppColors.current
 
@@ -572,125 +582,169 @@ private fun HomeActionGrid(
     val modeBadgeText = colors.accent
 
     // 2. Bento Row 1: Multiplayer Modes
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        BentoModeTile(
-            title = "Nearby Multiplayer",
-            subtitle = "2P Phone-to-phone",
-            badgeText = "LOCAL NETWORK",
-            badgeColor = modeBadgeBg,
-            badgeTextColor = modeBadgeText,
-            onClick = onNearby2PClick,
-            modifier = Modifier.weight(1f),
-            icon = {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF93A8D6))
-                        .border(1.dp, Color(0x44FFFFFF), RoundedCornerShape(12.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.ic_nearby_chess),
-                        contentDescription = "Nearby Multiplayer",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.size(31.dp)
-                    )
-                }
-            }
-        )
-
-        BentoModeTile(
-            title = "Local Multiplayer",
-            subtitle = "2P on same device",
-            badgeText = "ON DEVICE",
-            badgeColor = modeBadgeBg,
-            badgeTextColor = modeBadgeText,
-            onClick = on2PClick,
-            modifier = Modifier.weight(1f),
-            icon = {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF93A8D6))
-                        .border(1.dp, Color(0x44FFFFFF), RoundedCornerShape(12.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.piece_rk),
-                        contentDescription = "Local Multiplayer",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.size(28.dp)
-                    )
-                }
-            }
-        )
+    val nearbyIcon: @Composable () -> Unit = {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color(0xFF93A8D6))
+                .border(1.dp, Color(0x44FFFFFF), RoundedCornerShape(12.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.ic_nearby_chess),
+                contentDescription = "Nearby Multiplayer",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.size(31.dp)
+            )
+        }
+    }
+    val localIcon: @Composable () -> Unit = {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color(0xFF93A8D6))
+                .border(1.dp, Color(0x44FFFFFF), RoundedCornerShape(12.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.piece_rk),
+                contentDescription = "Local Multiplayer",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.size(28.dp)
+            )
+        }
+    }
+    val savedGamesSubtitle = when (savedGamesCount) {
+        0 -> "Saved matches"
+        1 -> "1 saved game"
+        else -> "$savedGamesCount saved games"
+    }
+    val savedIcon: @Composable () -> Unit = {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(
+                    if (colors.isDark) Color(0xFF1D2C64) else Color(0xFFE0E7FF)
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = LoadFolderIcon,
+                contentDescription = "Saved Games",
+                tint = colors.accent,
+                modifier = Modifier.size(21.dp)
+            )
+        }
+    }
+    val customIcon: @Composable () -> Unit = {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(
+                    if (colors.isDark) Color(0xFF1D2C64) else Color(0xFFE0E7FF)
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = BoardGridIcon,
+                contentDescription = "Custom Board",
+                tint = colors.accent,
+                modifier = Modifier.size(20.dp)
+            )
+        }
     }
 
-    Spacer(modifier = Modifier.height(12.dp))
+    if (stackBentoTiles) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            FullWidthModeTile(
+                title = "Nearby Multiplayer",
+                subtitle = "2P Phone-to-phone",
+                badgeText = "LOCAL NETWORK",
+                badgeColor = modeBadgeBg,
+                badgeTextColor = modeBadgeText,
+                onClick = onNearby2PClick,
+                icon = nearbyIcon
+            )
+            FullWidthModeTile(
+                title = "Local Multiplayer",
+                subtitle = "2P on same device",
+                badgeText = "ON DEVICE",
+                badgeColor = modeBadgeBg,
+                badgeTextColor = modeBadgeText,
+                onClick = on2PClick,
+                icon = localIcon
+            )
+            FullWidthModeTile(
+                title = "Saved Games",
+                subtitle = savedGamesSubtitle,
+                onClick = onLoadGameClick,
+                icon = savedIcon
+            )
+            FullWidthModeTile(
+                title = "Custom Board",
+                subtitle = "Setup any position",
+                onClick = onCustomSetupClick,
+                icon = customIcon
+            )
+        }
+    } else {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            BentoModeTile(
+                title = "Nearby Multiplayer",
+                subtitle = "2P Phone-to-phone",
+                badgeText = "LOCAL NETWORK",
+                badgeColor = modeBadgeBg,
+                badgeTextColor = modeBadgeText,
+                onClick = onNearby2PClick,
+                modifier = Modifier.weight(1f),
+                icon = nearbyIcon
+            )
 
-    // 3. Bento Row 2: Load Game & Custom Board
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        BentoModeTile(
-            title = "Saved Games",
-            subtitle = when (savedGamesCount) {
-                0 -> "Saved matches"
-                1 -> "1 saved game"
-                else -> "$savedGamesCount saved games"
-            },
-            onClick = onLoadGameClick,
-            modifier = Modifier.weight(1f),
-            icon = {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(
-                            if (colors.isDark) Color(0xFF1D2C64) else Color(0xFFE0E7FF)
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = LoadFolderIcon,
-                        contentDescription = "Saved Games",
-                        tint = colors.accent,
-                        modifier = Modifier.size(21.dp)
-                    )
-                }
-            }
-        )
+            BentoModeTile(
+                title = "Local Multiplayer",
+                subtitle = "2P on same device",
+                badgeText = "ON DEVICE",
+                badgeColor = modeBadgeBg,
+                badgeTextColor = modeBadgeText,
+                onClick = on2PClick,
+                modifier = Modifier.weight(1f),
+                icon = localIcon
+            )
+        }
 
-        BentoModeTile(
-            title = "Custom Board",
-            subtitle = "Setup any position",
-            onClick = onCustomSetupClick,
-            modifier = Modifier.weight(1f),
-            icon = {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(
-                            if (colors.isDark) Color(0xFF1D2C64) else Color(0xFFE0E7FF)
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = BoardGridIcon,
-                        contentDescription = "Custom Board",
-                        tint = colors.accent,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-        )
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // 3. Bento Row 2: Load Game & Custom Board
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            BentoModeTile(
+                title = "Saved Games",
+                subtitle = savedGamesSubtitle,
+                onClick = onLoadGameClick,
+                modifier = Modifier.weight(1f),
+                icon = savedIcon
+            )
+
+            BentoModeTile(
+                title = "Custom Board",
+                subtitle = "Setup any position",
+                onClick = onCustomSetupClick,
+                modifier = Modifier.weight(1f),
+                icon = customIcon
+            )
+        }
     }
 
     Spacer(modifier = Modifier.height(10.dp))
@@ -742,11 +796,82 @@ private fun HomeActionGrid(
                     text = "Appearance, board style, and gameplay",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
 
+            Icon(
+                imageVector = ChevronRightIcon,
+                contentDescription = null,
+                tint = colors.textSecondary,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun FullWidthModeTile(
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    badgeText: String? = null,
+    badgeColor: Color = Color.Transparent,
+    badgeTextColor: Color = Color.Unspecified,
+    icon: @Composable () -> Unit
+) {
+    val colors = LocalAppColors.current
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(18.dp),
+        color = colors.cardBg.copy(alpha = if (colors.isDark) 0.90f else 1f),
+        border = BorderStroke(1.dp, colors.cardBorder),
+        shadowElevation = if (colors.isDark) 0.dp else 4.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            icon()
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                if (badgeText != null) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = badgeColor
+                    ) {
+                        Text(
+                            text = badgeText,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.4.sp,
+                            color = badgeTextColor,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                }
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
             Icon(
                 imageVector = ChevronRightIcon,
                 contentDescription = null,
@@ -771,7 +896,7 @@ private fun BentoModeTile(
     val colors = LocalAppColors.current
     Surface(
         modifier = modifier
-            .height(118.dp)
+            .heightIn(min = 118.dp)
             .clip(RoundedCornerShape(20.dp))
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(20.dp),
@@ -781,8 +906,9 @@ private fun BentoModeTile(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(15.dp),
+                .fillMaxWidth()
+                .heightIn(min = 118.dp)
+                .padding(14.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
@@ -792,6 +918,7 @@ private fun BentoModeTile(
             ) {
                 icon()
                 if (badgeText != null) {
+                    Spacer(modifier = Modifier.width(6.dp))
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = badgeColor
@@ -803,12 +930,14 @@ private fun BentoModeTile(
                             letterSpacing = 0.4.sp,
                             color = badgeTextColor,
                             maxLines = 1,
-                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
                         )
                     }
                 }
             }
+
+            Spacer(modifier = Modifier.height(10.dp))
 
             Column {
                 Text(
@@ -817,7 +946,7 @@ private fun BentoModeTile(
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = colors.textPrimary,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(modifier = Modifier.height(2.dp))
@@ -825,7 +954,7 @@ private fun BentoModeTile(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }

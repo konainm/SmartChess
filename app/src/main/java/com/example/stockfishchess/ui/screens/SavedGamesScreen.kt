@@ -6,6 +6,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -44,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -117,15 +119,21 @@ fun SavedGamesScreen(
         }
     }
 
-    Box(
+    val fontScale = LocalDensity.current.fontScale
+
+    BoxWithConstraints(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
     ) {
+        val horizontalPadding = if (maxWidth < 360.dp) 12.dp else 20.dp
+        val stackCardHeader = fontScale >= 1.35f || maxWidth < 330.dp
+        val stackCardActions = fontScale >= 1.25f || maxWidth < 350.dp
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 620.dp)
-                .padding(horizontal = 20.dp, vertical = 14.dp),
+                .padding(horizontal = horizontalPadding, vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             AppBackButtonRow(
@@ -257,32 +265,61 @@ fun SavedGamesScreen(
                             border = BorderStroke(1.dp, colors.cardBorder)
                         ) {
                             Column(modifier = Modifier.padding(16.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = game.title,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = colors.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f).padding(end = 10.dp)
-                                    )
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = if (colors.isDark) Color(0x284EE2FF) else Color(0x1F1A56DB)
+                                if (stackCardHeader) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         Text(
-                                            text = modeBadge,
-                                            fontSize = 10.sp,
+                                            text = game.title,
+                                            style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.Bold,
-                                            letterSpacing = 0.6.sp,
-                                            color = colors.accent,
-                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                            color = colors.textPrimary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
                                         )
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = if (colors.isDark) Color(0x284EE2FF) else Color(0x1F1A56DB)
+                                        ) {
+                                            Text(
+                                                text = modeBadge,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                letterSpacing = 0.6.sp,
+                                                color = colors.accent,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = game.title,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f).padding(end = 10.dp)
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = if (colors.isDark) Color(0x284EE2FF) else Color(0x1F1A56DB)
+                                        ) {
+                                            Text(
+                                                text = modeBadge,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                letterSpacing = 0.6.sp,
+                                                color = colors.accent,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                            )
+                                        }
                                     }
                                 }
 
@@ -292,7 +329,7 @@ fun SavedGamesScreen(
                                     text = game.statusSummary,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = colors.textBody,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
@@ -308,16 +345,15 @@ fun SavedGamesScreen(
 
                                 Spacer(modifier = Modifier.height(14.dp))
 
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    if (canResume) {
+                                if (stackCardActions) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
                                         ElevatedButton(
                                             onClick = {
                                                 onFeedback()
-                                                onResumeGame(game)
+                                                if (canResume) onResumeGame(game) else onViewGame(game)
                                             },
                                             shape = RoundedCornerShape(12.dp),
                                             colors = ButtonDefaults.elevatedButtonColors(
@@ -325,68 +361,135 @@ fun SavedGamesScreen(
                                                 contentColor = Color.White
                                             ),
                                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier.fillMaxWidth()
                                         ) {
                                             Text(
-                                                text = "Resume",
+                                                text = if (canResume) "Resume" else "View",
                                                 fontWeight = FontWeight.SemiBold,
                                                 fontSize = 13.sp
                                             )
                                         }
-                                    } else {
-                                        ElevatedButton(
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    onFeedback()
+                                                    onExportPgn(game)
+                                                },
+                                                shape = RoundedCornerShape(12.dp),
+                                                border = BorderStroke(1.dp, colors.cardBorder),
+                                                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Text(
+                                                    text = "Export PGN",
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontSize = 13.sp,
+                                                    textAlign = TextAlign.Center
+                                                )
+                                            }
+                                            TextButton(
+                                                onClick = {
+                                                    onFeedback()
+                                                    gamePendingDelete = game
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                                colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFFF6E6E))
+                                            ) {
+                                                Text(
+                                                    text = "Delete",
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontSize = 13.sp
+                                                )
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (canResume) {
+                                            ElevatedButton(
+                                                onClick = {
+                                                    onFeedback()
+                                                    onResumeGame(game)
+                                                },
+                                                shape = RoundedCornerShape(12.dp),
+                                                colors = ButtonDefaults.elevatedButtonColors(
+                                                    containerColor = colors.buttonPrimaryBg,
+                                                    contentColor = Color.White
+                                                ),
+                                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Text(
+                                                    text = "Resume",
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontSize = 13.sp
+                                                )
+                                            }
+                                        } else {
+                                            ElevatedButton(
+                                                onClick = {
+                                                    onFeedback()
+                                                    onViewGame(game)
+                                                },
+                                                shape = RoundedCornerShape(12.dp),
+                                                colors = ButtonDefaults.elevatedButtonColors(
+                                                    containerColor = colors.buttonPrimaryBg,
+                                                    contentColor = Color.White
+                                                ),
+                                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Text(
+                                                    text = "View",
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontSize = 13.sp
+                                                )
+                                            }
+                                        }
+
+                                        OutlinedButton(
                                             onClick = {
                                                 onFeedback()
-                                                onViewGame(game)
+                                                onExportPgn(game)
                                             },
                                             shape = RoundedCornerShape(12.dp),
-                                            colors = ButtonDefaults.elevatedButtonColors(
-                                                containerColor = colors.buttonPrimaryBg,
-                                                contentColor = Color.White
-                                            ),
-                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                            border = BorderStroke(1.dp, colors.cardBorder),
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                             modifier = Modifier.weight(1f)
                                         ) {
                                             Text(
-                                                text = "View",
+                                                text = "Export PGN",
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 13.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+
+                                        TextButton(
+                                            onClick = {
+                                                onFeedback()
+                                                gamePendingDelete = game
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                            colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFFF6E6E))
+                                        ) {
+                                            Text(
+                                                text = "Delete",
                                                 fontWeight = FontWeight.SemiBold,
                                                 fontSize = 13.sp
                                             )
                                         }
-                                    }
-
-                                    OutlinedButton(
-                                        onClick = {
-                                            onFeedback()
-                                            onExportPgn(game)
-                                        },
-                                        shape = RoundedCornerShape(12.dp),
-                                        border = BorderStroke(1.dp, colors.cardBorder),
-                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Text(
-                                            text = "Export PGN",
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 13.sp,
-                                            maxLines = 1
-                                        )
-                                    }
-
-                                    TextButton(
-                                        onClick = {
-                                            onFeedback()
-                                            gamePendingDelete = game
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                                        colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFFF6E6E))
-                                    ) {
-                                        Text(
-                                            text = "Delete",
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 13.sp
-                                        )
                                     }
                                 }
                             }
@@ -416,44 +519,87 @@ fun SavedGamesScreen(
                         color = colors.textSecondary
                     )
                     Spacer(modifier = Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                onFeedback()
-                                val clipText = clipboardManager.getText()?.text
-                                when {
-                                    clipText.isNullOrBlank() -> importError = "Clipboard is empty."
-                                    clipText.length > PgnImporter.MAX_PGN_CHARS ->
-                                        importError = "Clipboard PGN is too large (max ${PgnImporter.MAX_PGN_CHARS / 1024} KB)."
-                                    else -> {
-                                        importPgnInput = clipText
-                                        importError = null
+                    if (fontScale >= 1.35f) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    onFeedback()
+                                    val clipText = clipboardManager.getText()?.text
+                                    when {
+                                        clipText.isNullOrBlank() -> importError = "Clipboard is empty."
+                                        clipText.length > PgnImporter.MAX_PGN_CHARS ->
+                                            importError = "Clipboard PGN is too large (max ${PgnImporter.MAX_PGN_CHARS / 1024} KB)."
+                                        else -> {
+                                            importPgnInput = clipText
+                                            importError = null
+                                        }
                                     }
-                                }
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, colors.cardBorder),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Paste", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, colors.cardBorder),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Paste", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    onFeedback()
+                                    openPgnFileLauncher.launch(arrayOf("application/x-chess-pgn", "text/plain", "*/*"))
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, colors.cardBorder),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Pick .pgn File", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
                         }
-                        OutlinedButton(
-                            onClick = {
-                                onFeedback()
-                                openPgnFileLauncher.launch(arrayOf("application/x-chess-pgn", "text/plain", "*/*"))
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, colors.cardBorder),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            modifier = Modifier.weight(1f)
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text("Pick .pgn File", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            OutlinedButton(
+                                onClick = {
+                                    onFeedback()
+                                    val clipText = clipboardManager.getText()?.text
+                                    when {
+                                        clipText.isNullOrBlank() -> importError = "Clipboard is empty."
+                                        clipText.length > PgnImporter.MAX_PGN_CHARS ->
+                                            importError = "Clipboard PGN is too large (max ${PgnImporter.MAX_PGN_CHARS / 1024} KB)."
+                                        else -> {
+                                            importPgnInput = clipText
+                                            importError = null
+                                        }
+                                    }
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, colors.cardBorder),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Paste", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    onFeedback()
+                                    openPgnFileLauncher.launch(arrayOf("application/x-chess-pgn", "text/plain", "*/*"))
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, colors.cardBorder),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Pick .pgn File", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                     }
                     Spacer(modifier = Modifier.height(10.dp))

@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,7 +26,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.stockfishchess.game.TimeControlPreset
@@ -252,7 +256,7 @@ fun TimeControlSelector(
                 )
             ) {
                 Box(
-                    modifier = Modifier.padding(vertical = 11.dp),
+                    modifier = Modifier.padding(vertical = 11.dp, horizontal = 8.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -260,7 +264,7 @@ fun TimeControlSelector(
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = if (isUnlimitedSelected) FontWeight.Bold else FontWeight.Medium,
                         color = if (isUnlimitedSelected) Color.White else colors.textBody,
-                        maxLines = 1
+                        textAlign = TextAlign.Center
                     )
                 }
             }
@@ -302,38 +306,58 @@ private fun TimeControlCategoryRow(
             )
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            presets.forEach { preset ->
-                val isSelected = selectedMinutes == preset.minutes &&
-                    selectedIncrementSeconds == preset.incrementSeconds
-                Surface(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(enabled = enabled) {
-                            onSelect(preset.minutes, preset.incrementSeconds)
-                        },
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (isSelected) colors.chipSelectedBg else colors.chipUnselectedBg,
-                    border = BorderStroke(
-                        width = if (isSelected) 2.dp else 1.dp,
-                        color = if (isSelected) colors.chipSelectedBorder else colors.chipUnselectedBorder
-                    )
-                ) {
-                    Box(
-                        modifier = Modifier.padding(vertical = 12.dp, horizontal = 4.dp),
-                        contentAlignment = Alignment.Center
+        val fontScale = LocalDensity.current.fontScale
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val maxCols = when {
+                fontScale >= 1.65f && maxWidth < 310.dp -> 1
+                fontScale >= 1.35f && maxWidth < 340.dp -> 2
+                else -> presets.size.coerceAtLeast(1)
+            }
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                presets.chunked(maxCols).forEach { rowPresets ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = preset.label,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isSelected) Color.White else colors.textBody,
-                            maxLines = 1
-                        )
+                        rowPresets.forEach { preset ->
+                            val isSelected = selectedMinutes == preset.minutes &&
+                                selectedIncrementSeconds == preset.incrementSeconds
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(enabled = enabled) {
+                                        onSelect(preset.minutes, preset.incrementSeconds)
+                                    },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isSelected) colors.chipSelectedBg else colors.chipUnselectedBg,
+                                border = BorderStroke(
+                                    width = if (isSelected) 2.dp else 1.dp,
+                                    color = if (isSelected) colors.chipSelectedBorder else colors.chipUnselectedBorder
+                                )
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(vertical = 12.dp, horizontal = 6.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = preset.label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isSelected) Color.White else colors.textBody,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                        repeat(maxCols - rowPresets.size) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
                     }
                 }
             }

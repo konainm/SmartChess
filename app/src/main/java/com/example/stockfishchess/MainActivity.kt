@@ -874,6 +874,7 @@ class MainActivity : ComponentActivity() {
 
                             composable("custom_setup") {
                                 CustomSetupScreen(
+                                    boardStyle = boardStyle,
                                     onFeedback = { playMoveFeedback() },
                                     onBack = { navController.popBackStack() },
                                     onStartGame = { fen, playerColor, elo ->

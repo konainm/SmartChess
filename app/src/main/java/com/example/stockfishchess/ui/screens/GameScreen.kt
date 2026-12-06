@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -33,6 +34,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -85,6 +87,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -102,6 +105,8 @@ import com.example.stockfishchess.game.MoveClassification
 import com.example.stockfishchess.game.MoveRecord
 import com.example.stockfishchess.game.OpeningBook
 import com.example.stockfishchess.game.PreMoveHelper
+import com.example.stockfishchess.ui.components.AdaptiveSliderHeader
+import com.example.stockfishchess.ui.components.AdaptiveSliderRangeRow
 import com.example.stockfishchess.ui.components.AppBackButtonRow
 import com.example.stockfishchess.ui.components.ChessBoard
 import com.example.stockfishchess.ui.components.MoveClassificationBadge
@@ -299,6 +304,7 @@ fun GameScreen(
     var showSaveDialog by rememberSaveable { mutableStateOf(false) }
     var saveTitleInput by rememberSaveable { mutableStateOf("") }
     var showPlayPositionDialog by rememberSaveable { mutableStateOf(false) }
+    var showMoveHistoryDialog by rememberSaveable { mutableStateOf(false) }
     var playPositionMode by rememberSaveable { mutableStateOf(GameMode.ONE_PLAYER) }
     var playPositionColor by rememberSaveable { mutableStateOf(Side.WHITE) }
     var playPositionElo by rememberSaveable { mutableFloatStateOf(3650f) }
@@ -651,11 +657,15 @@ fun GameScreen(
     ) {
         val availableWidth = maxWidth
         val availableHeight = maxHeight
+        val fontScale = LocalDensity.current.fontScale
         val isWideLayout = availableWidth > availableHeight && availableWidth >= 560.dp
 
         if (isWideLayout) {
             val needsFullScroll = availableHeight < 250.dp
             val boardSize = minOf(availableHeight - 24.dp, availableWidth * 0.50f).coerceAtLeast(200.dp)
+            val rightPaneWidth = (availableWidth - boardSize - 48.dp).coerceAtLeast(200.dp)
+            val useAdaptiveControls = fontScale >= 1.2f || rightPaneWidth < 340.dp
+            val usePgnDialog = useAdaptiveControls || availableHeight < 440.dp
             Row(
                 modifier = Modifier
                     .fillMaxSize()
@@ -689,15 +699,17 @@ fun GameScreen(
                     )
                 }
 
-                val canFitRightPaneWithoutScroll = availableHeight >= 390.dp
+                val canFitRightPaneWithoutScroll = !needsFullScroll && availableHeight >= 390.dp && !usePgnDialog
                 Column(
                     modifier = Modifier
                         .weight(1f)
                         .then(
-                            if (canFitRightPaneWithoutScroll) {
-                                Modifier.fillMaxHeight()
-                            } else {
-                                Modifier.verticalScroll(rememberScrollState())
+                            when {
+                                needsFullScroll -> Modifier
+                                canFitRightPaneWithoutScroll -> Modifier.fillMaxHeight()
+                                else -> Modifier
+                                    .fillMaxHeight()
+                                    .verticalScroll(rememberScrollState())
                             }
                         ),
                     horizontalAlignment = Alignment.CenterHorizontally
@@ -860,40 +872,67 @@ fun GameScreen(
                         allowHints = allowHints,
                         onHint = {
                             onHintRequested()
-                        }
-                    )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    MoveHistoryCard(
-                        movePairs = movePairs,
-                        currentViewIndex = currentViewIndex,
-                        moveClassifications = if (showLiveAnalysis) moveClassifications else emptyMap(),
-                        onMoveClick = { targetIndex ->
-                            if (!isEngineThinking) {
-                                selectedSquare = null
-                                viewModel.navigateToMove(targetIndex)
-                                onNavigationOrUndo()
-                            }
                         },
-                        listState = listState,
-                        modifier = if (canFitRightPaneWithoutScroll) {
-                            Modifier.weight(1f).fillMaxWidth()
-                        } else {
-                            Modifier.height(160.dp).fillMaxWidth()
+                        useAdaptiveGrid = useAdaptiveControls,
+                        showPgnButton = usePgnDialog,
+                        onOpenMoveHistory = {
+                            onNavigationOrUndo()
+                            showMoveHistoryDialog = true
                         }
                     )
+
+                    if (!usePgnDialog) {
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        MoveHistoryCard(
+                            movePairs = movePairs,
+                            currentViewIndex = currentViewIndex,
+                            moveClassifications = if (showLiveAnalysis) moveClassifications else emptyMap(),
+                            onMoveClick = { targetIndex ->
+                                if (!isEngineThinking) {
+                                    selectedSquare = null
+                                    viewModel.navigateToMove(targetIndex)
+                                    onNavigationOrUndo()
+                                }
+                            },
+                            listState = listState,
+                            modifier = if (canFitRightPaneWithoutScroll) {
+                                Modifier.weight(1f).fillMaxWidth()
+                            } else {
+                                Modifier.height(160.dp).fillMaxWidth()
+                            }
+                        )
+                    }
                 }
             }
         } else {
-            val canFitPortraitWithoutScroll = maxHeight >= 600.dp
-            val boardMaxByHeight = if (canFitPortraitWithoutScroll) {
-                val reservedHeight = if (isReplayMode) 350.dp else 366.dp
-                (maxHeight - reservedHeight).coerceAtLeast(200.dp)
+            val horizontalPadding = if (availableWidth < 360.dp) 12.dp else 16.dp
+            val contentWidth = (availableWidth - horizontalPadding * 2).coerceAtMost(600.dp)
+            val useAdaptiveControls = fontScale >= 1.2f || contentWidth < 350.dp
+            val usePgnDialog = useAdaptiveControls || availableHeight < 650.dp
+
+            val canFitPortraitWithoutScroll: Boolean
+            val boardMaxByHeight: androidx.compose.ui.unit.Dp
+            if (usePgnDialog) {
+                val chromeHeight = 290.dp * fontScale.coerceIn(1f, 1.45f)
+                val remainingForBoard = availableHeight - chromeHeight
+                if (remainingForBoard >= 220.dp && fontScale < 1.55f) {
+                    canFitPortraitWithoutScroll = true
+                    boardMaxByHeight = remainingForBoard.coerceAtLeast(220.dp)
+                } else {
+                    canFitPortraitWithoutScroll = false
+                    boardMaxByHeight = (availableHeight * 0.56f).coerceAtLeast(200.dp)
+                }
             } else {
-                (maxHeight * 0.62f).coerceAtLeast(220.dp)
+                canFitPortraitWithoutScroll = availableHeight >= 600.dp
+                boardMaxByHeight = if (canFitPortraitWithoutScroll) {
+                    val reservedHeight = if (isReplayMode) 350.dp else 366.dp
+                    (availableHeight - reservedHeight).coerceAtLeast(200.dp)
+                } else {
+                    (availableHeight * 0.62f).coerceAtLeast(220.dp)
+                }
             }
-            val boardSize = minOf(maxWidth - 32.dp, boardMaxByHeight, 560.dp).coerceAtLeast(200.dp)
+            val boardSize = minOf(availableWidth - (horizontalPadding * 2), boardMaxByHeight, 560.dp).coerceAtLeast(190.dp)
 
             Box(
                 modifier = Modifier
@@ -906,7 +945,7 @@ fun GameScreen(
                         .fillMaxWidth()
                         .widthIn(max = 600.dp)
                         .then(if (canFitPortraitWithoutScroll) Modifier.fillMaxSize() else Modifier)
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                        .padding(horizontal = horizontalPadding, vertical = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     AppBackButtonRow(
@@ -1094,29 +1133,39 @@ fun GameScreen(
                         allowHints = allowHints,
                         onHint = {
                             onHintRequested()
-                        }
-                    )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    MoveHistoryCard(
-                        movePairs = movePairs,
-                        currentViewIndex = currentViewIndex,
-                        moveClassifications = if (showLiveAnalysis) moveClassifications else emptyMap(),
-                        onMoveClick = { targetIndex ->
-                            if (!isEngineThinking) {
-                                selectedSquare = null
-                                viewModel.navigateToMove(targetIndex)
-                                onNavigationOrUndo()
-                            }
                         },
-                        listState = listState,
-                        modifier = if (canFitPortraitWithoutScroll) {
-                            Modifier.weight(1f).fillMaxWidth()
-                        } else {
-                            Modifier.height(170.dp).fillMaxWidth()
+                        useAdaptiveGrid = useAdaptiveControls,
+                        showPgnButton = usePgnDialog,
+                        onOpenMoveHistory = {
+                            onNavigationOrUndo()
+                            showMoveHistoryDialog = true
                         }
                     )
+
+                    if (!usePgnDialog) {
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        MoveHistoryCard(
+                            movePairs = movePairs,
+                            currentViewIndex = currentViewIndex,
+                            moveClassifications = if (showLiveAnalysis) moveClassifications else emptyMap(),
+                            onMoveClick = { targetIndex ->
+                                if (!isEngineThinking) {
+                                    selectedSquare = null
+                                    viewModel.navigateToMove(targetIndex)
+                                    onNavigationOrUndo()
+                                }
+                            },
+                            listState = listState,
+                            modifier = if (canFitPortraitWithoutScroll) {
+                                Modifier.weight(1f).fillMaxWidth()
+                            } else {
+                                Modifier.height(170.dp).fillMaxWidth()
+                            }
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
                 }
             }
         }
@@ -1360,6 +1409,7 @@ fun GameScreen(
 
     if (showPlayPositionDialog && isReplayMode) {
         val snappedElo = ((playPositionElo / 50f).roundToInt() * 50).coerceIn(500, 3650)
+        val dialogFontScale = LocalDensity.current.fontScale
         AlertDialog(
             onDismissRequest = { showPlayPositionDialog = false },
             containerColor = colors.dialogBg,
@@ -1367,7 +1417,11 @@ fun GameScreen(
             textContentColor = colors.textBody,
             title = { Text("Play This Position", fontWeight = FontWeight.Bold) },
             text = {
-                Column(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                ) {
                     Text(
                         text = if (currentViewIndex > 0) {
                             "Continue playing from move $currentViewIndex:"
@@ -1378,67 +1432,112 @@ fun GameScreen(
                         color = colors.textBody
                     )
                     Spacer(modifier = Modifier.height(14.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        val isEngineSelected = playPositionMode == GameMode.ONE_PLAYER
-                        Surface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable {
-                                    onNavigationOrUndo()
-                                    playPositionMode = GameMode.ONE_PLAYER
-                                },
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (isEngineSelected) colors.chipSelectedBg else colors.chipUnselectedBg,
-                            border = BorderStroke(
-                                width = if (isEngineSelected) 1.5.dp else 1.dp,
-                                color = if (isEngineSelected) colors.chipSelectedBorder else colors.chipUnselectedBorder
-                            )
+                    val stackDialogChips = dialogFontScale >= 1.45f
+                    if (stackDialogChips) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Box(
-                                modifier = Modifier.padding(vertical = 11.dp, horizontal = 8.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "vs Engine",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (isEngineSelected) Color.White else colors.textPrimary,
-                                    maxLines = 1
-                                )
+                            listOf(
+                                GameMode.ONE_PLAYER to "vs Engine",
+                                GameMode.TWO_PLAYER to "2P Mode"
+                            ).forEach { (modeOpt, labelOpt) ->
+                                val selected = playPositionMode == modeOpt
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            onNavigationOrUndo()
+                                            playPositionMode = modeOpt
+                                        },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (selected) colors.chipSelectedBg else colors.chipUnselectedBg,
+                                    border = BorderStroke(
+                                        width = if (selected) 1.5.dp else 1.dp,
+                                        color = if (selected) colors.chipSelectedBorder else colors.chipUnselectedBorder
+                                    )
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(vertical = 11.dp, horizontal = 10.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = labelOpt,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (selected) Color.White else colors.textPrimary,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
+                                }
                             }
                         }
-
-                        val is2PSelected = playPositionMode == GameMode.TWO_PLAYER
-                        Surface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable {
-                                    onNavigationOrUndo()
-                                    playPositionMode = GameMode.TWO_PLAYER
-                                },
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (is2PSelected) colors.chipSelectedBg else colors.chipUnselectedBg,
-                            border = BorderStroke(
-                                width = if (is2PSelected) 1.5.dp else 1.dp,
-                                color = if (is2PSelected) colors.chipSelectedBorder else colors.chipUnselectedBorder
-                            )
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Box(
-                                modifier = Modifier.padding(vertical = 11.dp, horizontal = 8.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "2P Mode",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (is2PSelected) Color.White else colors.textPrimary,
-                                    maxLines = 1
+                            val isEngineSelected = playPositionMode == GameMode.ONE_PLAYER
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        onNavigationOrUndo()
+                                        playPositionMode = GameMode.ONE_PLAYER
+                                    },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isEngineSelected) colors.chipSelectedBg else colors.chipUnselectedBg,
+                                border = BorderStroke(
+                                    width = if (isEngineSelected) 1.5.dp else 1.dp,
+                                    color = if (isEngineSelected) colors.chipSelectedBorder else colors.chipUnselectedBorder
                                 )
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(vertical = 11.dp, horizontal = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "vs Engine",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isEngineSelected) Color.White else colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            val is2PSelected = playPositionMode == GameMode.TWO_PLAYER
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        onNavigationOrUndo()
+                                        playPositionMode = GameMode.TWO_PLAYER
+                                    },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (is2PSelected) colors.chipSelectedBg else colors.chipUnselectedBg,
+                                border = BorderStroke(
+                                    width = if (is2PSelected) 1.5.dp else 1.dp,
+                                    color = if (is2PSelected) colors.chipSelectedBorder else colors.chipUnselectedBorder
+                                )
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(vertical = 11.dp, horizontal = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "2P Mode",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (is2PSelected) Color.White else colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
@@ -1452,83 +1551,124 @@ fun GameScreen(
                             color = colors.textSecondary
                         )
                         Spacer(modifier = Modifier.height(8.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            listOf(
-                                Triple(Side.WHITE, "White", Piece.WHITE_KING),
-                                Triple(Side.BLACK, "Black", Piece.BLACK_KING)
-                            ).forEach { (side, sideName, kingPiece) ->
-                                val selected = playPositionColor == side
-                                Surface(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable {
-                                            onNavigationOrUndo()
-                                            playPositionColor = side
-                                        },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (selected) colors.chipSelectedBg else colors.chipUnselectedBg,
-                                    border = BorderStroke(
-                                        width = if (selected) 1.5.dp else 1.dp,
-                                        color = if (selected) colors.chipSelectedBorder else colors.chipUnselectedBorder
-                                    )
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(vertical = 9.dp, horizontal = 8.dp),
-                                        horizontalArrangement = Arrangement.Center,
-                                        verticalAlignment = Alignment.CenterVertically
+                        val sideOptions = listOf(
+                            Triple(Side.WHITE, "White", Piece.WHITE_KING),
+                            Triple(Side.BLACK, "Black", Piece.BLACK_KING)
+                        )
+                        if (stackDialogChips) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                sideOptions.forEach { (side, sideName, kingPiece) ->
+                                    val selected = playPositionColor == side
+                                    Surface(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable {
+                                                onNavigationOrUndo()
+                                                playPositionColor = side
+                                            },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (selected) colors.chipSelectedBg else colors.chipUnselectedBg,
+                                        border = BorderStroke(
+                                            width = if (selected) 1.5.dp else 1.dp,
+                                            color = if (selected) colors.chipSelectedBorder else colors.chipUnselectedBorder
+                                        )
                                     ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(22.dp)
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(if (colors.isDark) Color(0xFF93A8D6) else Color(0xFFDCE5F6)),
-                                            contentAlignment = Alignment.Center
+                                        Row(
+                                            modifier = Modifier.padding(vertical = 9.dp, horizontal = 10.dp),
+                                            horizontalArrangement = Arrangement.Center,
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            PieceView(
-                                                piece = kingPiece,
-                                                modifier = Modifier.size(18.dp)
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(22.dp)
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(if (colors.isDark) Color(0xFF93A8D6) else Color(0xFFDCE5F6)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                PieceView(piece = kingPiece, modifier = Modifier.size(18.dp))
+                                            }
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = sideName,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (selected) Color.White else colors.textPrimary
                                             )
                                         }
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = sideName,
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (selected) Color.White else colors.textPrimary,
-                                            maxLines = 1
+                                    }
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                sideOptions.forEach { (side, sideName, kingPiece) ->
+                                    val selected = playPositionColor == side
+                                    Surface(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable {
+                                                onNavigationOrUndo()
+                                                playPositionColor = side
+                                            },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (selected) colors.chipSelectedBg else colors.chipUnselectedBg,
+                                        border = BorderStroke(
+                                            width = if (selected) 1.5.dp else 1.dp,
+                                            color = if (selected) colors.chipSelectedBorder else colors.chipUnselectedBorder
                                         )
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(vertical = 9.dp, horizontal = 8.dp),
+                                            horizontalArrangement = Arrangement.Center,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(22.dp)
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(if (colors.isDark) Color(0xFF93A8D6) else Color(0xFFDCE5F6)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                PieceView(
+                                                    piece = kingPiece,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = sideName,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (selected) Color.White else colors.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
 
                         Spacer(modifier = Modifier.height(14.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Engine Strength",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.textSecondary
-                            )
-                            Text(
-                                text = if (snappedElo >= 3650) {
-                                    "3650 ELO (Max)"
-                                } else {
-                                    "$snappedElo • ${formatStrengthLabel(snappedElo)}"
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = colors.accent
-                            )
-                        }
+                        AdaptiveSliderHeader(
+                            title = "Engine Strength",
+                            valueText = if (snappedElo >= 3650) {
+                                "3650 ELO (Max)"
+                            } else {
+                                "$snappedElo • ${formatStrengthLabel(snappedElo)}"
+                            },
+                            titleStyle = MaterialTheme.typography.labelMedium,
+                            valueStyle = MaterialTheme.typography.labelMedium,
+                            titleColor = colors.textSecondary,
+                            valueColor = colors.accent
+                        )
                         Slider(
                             value = playPositionElo,
                             onValueChange = { playPositionElo = it },
@@ -1539,6 +1679,10 @@ fun GameScreen(
                                 inactiveTrackColor = colors.progressTrack
                             ),
                             modifier = Modifier.fillMaxWidth()
+                        )
+                        AdaptiveSliderRangeRow(
+                            minLabel = "Min",
+                            maxLabel = "3650 (Max)"
                         )
                     } else {
                         Spacer(modifier = Modifier.height(12.dp))
@@ -1578,6 +1722,87 @@ fun GameScreen(
                     )
                 ) {
                     Text("Start Game", fontWeight = FontWeight.SemiBold)
+                }
+            }
+        )
+    }
+
+    if (showMoveHistoryDialog) {
+        val dialogListState = rememberLazyListState()
+        LaunchedEffect(showMoveHistoryDialog, currentViewIndex, movePairs.size) {
+            if (movePairs.isNotEmpty()) {
+                val targetPair = ((currentViewIndex - 1) / 2).coerceIn(0, movePairs.lastIndex)
+                dialogListState.scrollToItem(targetPair)
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { showMoveHistoryDialog = false },
+            containerColor = colors.dialogBg,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textBody,
+            title = {
+                Column {
+                    Text("Move History", fontWeight = FontWeight.Bold)
+                    Text(
+                        text = if (moveHistory.isEmpty()) {
+                            "No moves played yet"
+                        } else if (moveHistory.size == 1) {
+                            "1 ply played • Tap any move to jump"
+                        } else {
+                            "${movePairs.size} moves • Tap any move to jump"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                }
+            },
+            text = {
+                if (movePairs.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Moves will appear here once the game starts.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textSecondary,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                } else {
+                    MoveHistoryCard(
+                        movePairs = movePairs,
+                        currentViewIndex = currentViewIndex,
+                        moveClassifications = if (showLiveAnalysis) moveClassifications else emptyMap(),
+                        onMoveClick = { targetIndex ->
+                            if (!isEngineThinking) {
+                                selectedSquare = null
+                                viewModel.navigateToMove(targetIndex)
+                                onNavigationOrUndo()
+                                showMoveHistoryDialog = false
+                            }
+                        },
+                        listState = dialogListState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 200.dp, max = 380.dp)
+                    )
+                }
+            },
+            confirmButton = {
+                ElevatedButton(
+                    onClick = {
+                        onNavigationOrUndo()
+                        showMoveHistoryDialog = false
+                    },
+                    colors = ButtonDefaults.elevatedButtonColors(
+                        containerColor = colors.buttonPrimaryBg,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text("Close", fontWeight = FontWeight.SemiBold)
                 }
             }
         )
@@ -1757,11 +1982,11 @@ private fun EngineEvaluationBar(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(26.dp)
+            .heightIn(min = 26.dp)
             .clip(RoundedCornerShape(9.dp))
             .border(1.dp, colors.boardBorder, RoundedCornerShape(9.dp))
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
+        Canvas(modifier = Modifier.matchParentSize()) {
             val splitX = (size.width * animatedWhiteState.value).coerceIn(0f, size.width)
             if (splitX > 0f) {
                 drawRect(
@@ -1791,9 +2016,10 @@ private fun EngineEvaluationBar(
             fontSize = 12.sp,
             fontWeight = FontWeight.ExtraBold,
             color = if (alignLeft) Color(0xFF0E1529) else Color(0xFFF8FAFC),
+            maxLines = 1,
             modifier = Modifier
                 .align(if (alignLeft) Alignment.CenterStart else Alignment.CenterEnd)
-                .padding(horizontal = 10.dp)
+                .padding(horizontal = 10.dp, vertical = 4.dp)
         )
     }
 }
@@ -1843,7 +2069,12 @@ private fun EngineCpuBar() {
             Text(
                 text = "Engine CPU Load ($cpuCores cores)",
                 style = MaterialTheme.typography.labelSmall,
-                color = colors.textSecondary
+                color = colors.textSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp)
             )
             Text(
                 text = "$cpuPercent%",
@@ -1960,8 +2191,8 @@ private fun OpeningBookLabel(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(22.dp)
-            .padding(horizontal = 6.dp),
+            .heightIn(min = 22.dp)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
         contentAlignment = Alignment.Center
     ) {
         if (!openingName.isNullOrBlank()) {
@@ -2025,7 +2256,10 @@ private fun GameControlRow(
     onRequestRematch: () -> Unit = {},
     onFlipBoard: () -> Unit,
     allowHints: Boolean,
-    onHint: () -> Unit
+    onHint: () -> Unit,
+    useAdaptiveGrid: Boolean = false,
+    showPgnButton: Boolean = false,
+    onOpenMoveHistory: () -> Unit = {}
 ) {
     val colors = LocalAppColors.current
     val useCompactEngineNav = isEngineMode && !isReplayMode
@@ -2036,6 +2270,198 @@ private fun GameControlRow(
         disabledContainerColor = colors.buttonDisabledBg,
         disabledContentColor = colors.buttonDisabledText
     )
+
+    if (useAdaptiveGrid || showPgnButton) {
+        val accentContainer = colors.chipSelectedBg
+        val dangerContainer = Color(0xFFB3261E)
+        val buttons = buildList {
+            add(
+                AdaptiveGameAction(
+                    label = "<",
+                    enabled = currentViewIndex > 0,
+                    onClick = { onNavigate(currentViewIndex - 1) },
+                    onLongClick = { onNavigate(0) },
+                    isNavArrow = true
+                )
+            )
+            add(
+                AdaptiveGameAction(
+                    label = ">",
+                    enabled = currentViewIndex < moveHistorySize,
+                    onClick = { onNavigate(currentViewIndex + 1) },
+                    onLongClick = { onNavigate(moveHistorySize) },
+                    isNavArrow = true
+                )
+            )
+            when {
+                isReplayMode -> {
+                    add(
+                        AdaptiveGameAction(
+                            label = "Best Move",
+                            enabled = canShowBestMove,
+                            onClick = onShowReplayBestMove,
+                            containerColor = if (isBestMoveShown) Color(0xFF16A34A) else accentContainer
+                        )
+                    )
+                    add(
+                        AdaptiveGameAction(
+                            label = "Play",
+                            enabled = canPlayPosition,
+                            onClick = onPlayPosition
+                        )
+                    )
+                    add(
+                        AdaptiveGameAction(
+                            label = if (hasCompletedAnalysis) "Analysis" else "Analyze",
+                            enabled = hasCompletedAnalysis || moveHistorySize > 0,
+                            onClick = if (hasCompletedAnalysis) onBackToAnalysis else onAnalyzeGame
+                        )
+                    )
+                    if (canResumeFromReplay) {
+                        add(
+                            AdaptiveGameAction(
+                                label = "Resume",
+                                onClick = onResumeFromReplay
+                            )
+                        )
+                    }
+                    if (showPgnButton) {
+                        add(
+                            AdaptiveGameAction(
+                                label = "Moves",
+                                onClick = onOpenMoveHistory,
+                                containerColor = accentContainer
+                            )
+                        )
+                    }
+                    add(
+                        AdaptiveGameAction(
+                            label = "Flip",
+                            onClick = onFlipBoard
+                        )
+                    )
+                }
+
+                isPassAndPlayResigned -> {
+                    if (showPgnButton) {
+                        add(
+                            AdaptiveGameAction(
+                                label = "Moves",
+                                onClick = onOpenMoveHistory,
+                                containerColor = accentContainer
+                            )
+                        )
+                    }
+                    add(AdaptiveGameAction(label = "Flip", onClick = onFlipBoard))
+                    add(
+                        AdaptiveGameAction(
+                            label = if (hasCompletedAnalysis) "Analysis" else "Analyze",
+                            enabled = hasCompletedAnalysis || moveHistorySize > 0,
+                            onClick = if (hasCompletedAnalysis) onBackToAnalysis else onAnalyzeGame
+                        )
+                    )
+                    add(
+                        AdaptiveGameAction(
+                            label = "Resume",
+                            onClick = onResumePassAndPlay,
+                            containerColor = accentContainer
+                        )
+                    )
+                    add(AdaptiveGameAction(label = "New Game", onClick = onNewGame))
+                }
+
+                isGameOver -> {
+                    if (showPgnButton) {
+                        add(
+                            AdaptiveGameAction(
+                                label = "Moves",
+                                onClick = onOpenMoveHistory,
+                                containerColor = accentContainer
+                            )
+                        )
+                    }
+                    add(AdaptiveGameAction(label = "Flip", onClick = onFlipBoard))
+                    add(
+                        AdaptiveGameAction(
+                            label = if (hasCompletedAnalysis) "Analysis" else "Analyze",
+                            enabled = hasCompletedAnalysis || moveHistorySize > 0,
+                            onClick = if (hasCompletedAnalysis) onBackToAnalysis else onAnalyzeGame
+                        )
+                    )
+                    if (isNearbyMode) {
+                        add(
+                            AdaptiveGameAction(
+                                label = if (rematchRequested) "Sent..." else "Rematch",
+                                enabled = !peerDisconnected && !rematchRequested,
+                                onClick = onRequestRematch
+                            )
+                        )
+                    } else {
+                        add(AdaptiveGameAction(label = "New Game", onClick = onNewGame))
+                    }
+                }
+
+                else -> {
+                    if (isNearbyMode) {
+                        add(
+                            AdaptiveGameAction(
+                                label = if (drawOfferSent) "Sent" else "Draw",
+                                enabled = !peerDisconnected && !drawOfferSent,
+                                onClick = onOfferDraw,
+                                containerColor = accentContainer
+                            )
+                        )
+                    } else {
+                        add(
+                            AdaptiveGameAction(
+                                label = "Undo",
+                                enabled = canUndo,
+                                onClick = onUndo
+                            )
+                        )
+                    }
+                    if (allowHints) {
+                        add(
+                            AdaptiveGameAction(
+                                label = "Hint",
+                                enabled = !isEngineThinking && (!isNearbyMode || (isPlayersTurn && !peerDisconnected)),
+                                onClick = onHint,
+                                containerColor = accentContainer
+                            )
+                        )
+                    }
+                    if (showPgnButton) {
+                        add(
+                            AdaptiveGameAction(
+                                label = "Moves",
+                                onClick = onOpenMoveHistory
+                            )
+                        )
+                    }
+                    add(AdaptiveGameAction(label = "Flip", onClick = onFlipBoard))
+                    if (useCompactEngineNav) {
+                        add(
+                            AdaptiveGameAction(
+                                label = "Swap",
+                                onClick = onSwapSides,
+                                containerColor = accentContainer
+                            )
+                        )
+                    }
+                    add(
+                        AdaptiveGameAction(
+                            label = if (isPlayPositionSession) "Stop" else "Resign",
+                            enabled = !peerDisconnected,
+                            onClick = onResign,
+                            containerColor = dangerContainer
+                        )
+                    )
+                }
+            }
+        }
+        AdaptiveGameControlGrid(actions = buttons)
+        return
+    }
 
     if (isReplayMode) {
         val compact7 = canResumeFromReplay
@@ -2365,21 +2791,6 @@ private fun GameControlRow(
                 }
             }
         } else {
-            if (useCompactEngineNav) {
-                ElevatedButton(
-                    onClick = onSwapSides,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.elevatedButtonColors(
-                        containerColor = colors.chipSelectedBg,
-                        contentColor = Color.White,
-                        disabledContainerColor = colors.buttonDisabledBg,
-                        disabledContentColor = colors.buttonDisabledText
-                    ),
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
-                    modifier = Modifier.weight(1.05f)
-                ) { Text("Swap", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
-            }
-
             if (isNearbyMode) {
                 ElevatedButton(
                     onClick = onOfferDraw,
@@ -2429,6 +2840,21 @@ private fun GameControlRow(
                 modifier = Modifier.weight(if (useCompactEngineNav) 0.92f else 1f)
             ) { Text("Flip", fontSize = if (useCompactEngineNav) 12.sp else 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
 
+            if (useCompactEngineNav) {
+                ElevatedButton(
+                    onClick = onSwapSides,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.elevatedButtonColors(
+                        containerColor = colors.chipSelectedBg,
+                        contentColor = Color.White,
+                        disabledContainerColor = colors.buttonDisabledBg,
+                        disabledContentColor = colors.buttonDisabledText
+                    ),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1.05f)
+                ) { Text("Swap", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
+            }
+
             ElevatedButton(
                 onClick = onResign,
                 enabled = !peerDisconnected,
@@ -2446,6 +2872,102 @@ private fun GameControlRow(
     }
 }
 
+private data class AdaptiveGameAction(
+    val label: String,
+    val enabled: Boolean = true,
+    val onClick: () -> Unit,
+    val onLongClick: (() -> Unit)? = null,
+    val containerColor: Color? = null,
+    val isNavArrow: Boolean = false
+)
+
+@Composable
+private fun AdaptiveGameControlGrid(
+    actions: List<AdaptiveGameAction>
+) {
+    val colors = LocalAppColors.current
+    val fontScale = LocalDensity.current.fontScale
+
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val perRow = when {
+            fontScale >= 1.6f && maxWidth < 360.dp -> 2
+            fontScale >= 1.35f || maxWidth < 330.dp -> 3
+            else -> 4
+        }
+        val rows = remember(actions, perRow) {
+            if (actions.size <= perRow) {
+                listOf(actions)
+            } else {
+                val result = mutableListOf<List<AdaptiveGameAction>>()
+                var cursor = 0
+                while (cursor < actions.size) {
+                    val remaining = actions.size - cursor
+                    val take = if (remaining > perRow && remaining <= perRow * 2) {
+                        (remaining + 1) / 2
+                    } else {
+                        minOf(perRow, remaining)
+                    }
+                    result.add(actions.subList(cursor, cursor + take))
+                    cursor += take
+                }
+                result
+            }
+        }
+
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            rows.forEach { rowActions ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    rowActions.forEach { action ->
+                        val bg = action.containerColor ?: colors.buttonPrimaryBg
+                        if (action.onLongClick != null) {
+                            LongPressNavButton(
+                                label = action.label,
+                                enabled = action.enabled,
+                                onClick = action.onClick,
+                                onLongClick = action.onLongClick,
+                                modifier = Modifier.weight(if (action.isNavArrow && rowActions.size > 2) 0.78f else 1f)
+                            )
+                        } else {
+                            ElevatedButton(
+                                onClick = action.onClick,
+                                enabled = action.enabled,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.elevatedButtonColors(
+                                    containerColor = bg,
+                                    contentColor = Color.White,
+                                    disabledContainerColor = colors.buttonDisabledBg,
+                                    disabledContentColor = colors.buttonDisabledText
+                                ),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 42.dp)
+                            ) {
+                                Text(
+                                    text = action.label,
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun LongPressNavButton(
     label: String,
@@ -2457,7 +2979,7 @@ private fun LongPressNavButton(
     val colors = LocalAppColors.current
     Surface(
         modifier = modifier
-            .height(40.dp)
+            .heightIn(min = 40.dp)
             .clip(RoundedCornerShape(12.dp))
             .combinedClickable(
                 enabled = enabled,
@@ -2468,7 +2990,10 @@ private fun LongPressNavButton(
         color = if (enabled) colors.buttonPrimaryBg else colors.buttonDisabledBg,
         shadowElevation = if (enabled) 2.dp else 0.dp
     ) {
-        Box(contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center
+        ) {
             Text(
                 text = label,
                 fontSize = 13.sp,
@@ -2491,6 +3016,7 @@ private fun MoveHistoryCard(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalAppColors.current
+    val moveNumWidth = (36.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.7f))
     Card(
         modifier = modifier,
         shape = RoundedCornerShape(16.dp),
@@ -2505,13 +3031,16 @@ private fun MoveHistoryCard(
                     color = colors.accent,
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
-                    modifier = Modifier.width(36.dp)
+                    maxLines = 1,
+                    modifier = Modifier.width(moveNumWidth)
                 )
                 Text(
                     text = "White",
                     color = colors.accent,
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
                 Text(
@@ -2519,6 +3048,8 @@ private fun MoveHistoryCard(
                     color = colors.accent,
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -2544,7 +3075,8 @@ private fun MoveHistoryCard(
                             text = "${index + 1}.",
                             color = colors.textSecondary,
                             style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.width(36.dp)
+                            maxLines = 1,
+                            modifier = Modifier.width(moveNumWidth)
                         )
 
                         val whitePly = index * 2 + 1
@@ -2644,7 +3176,9 @@ private fun MoveHistoryCell(
             color = colors.textPrimary,
             fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
             style = MaterialTheme.typography.bodyMedium,
-            maxLines = 1
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false)
         )
         if (classification != null) {
             Spacer(modifier = Modifier.width(5.dp))
@@ -2898,6 +3432,7 @@ private fun CapturedPiecesStrip(
     }
 
     Row(
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {

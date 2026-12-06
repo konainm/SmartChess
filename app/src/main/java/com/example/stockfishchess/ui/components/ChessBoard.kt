@@ -291,13 +291,16 @@ fun ChessBoard(
                                 }
                             }
 
+                            val coordFontSp = with(density) {
+                                (squareSizeDp * 0.23f).coerceIn(8.dp, 12.dp).toSp()
+                            }
                             val isLeftEdge = if (isFlipped) file == 8 else file == 1
                             if (isLeftEdge) {
                                 Text(
                                     text = RANK_LABELS[rank - 1],
                                     color = labelColor,
-                                    fontSize = 10.sp,
-                                    lineHeight = 10.sp,
+                                    fontSize = coordFontSp,
+                                    lineHeight = coordFontSp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier
                                         .padding(start = 3.dp, top = 2.dp)
@@ -310,8 +313,8 @@ fun ChessBoard(
                                 Text(
                                     text = FILE_LABELS[file - 1],
                                     color = labelColor,
-                                    fontSize = 10.sp,
-                                    lineHeight = 10.sp,
+                                    fontSize = coordFontSp,
+                                    lineHeight = coordFontSp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier
                                         .padding(end = 3.dp, bottom = 2.dp)

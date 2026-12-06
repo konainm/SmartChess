@@ -10,14 +10,17 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -49,12 +52,17 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.stockfishchess.ui.components.AdaptiveSliderHeader
+import com.example.stockfishchess.ui.components.AdaptiveSliderRangeRow
 import com.example.stockfishchess.ui.components.AppBackButtonRow
 import com.example.stockfishchess.ui.components.ChessBoard
 import com.example.stockfishchess.ui.components.PieceView
+import com.example.stockfishchess.utils.BoardStyle
 import com.example.stockfishchess.utils.DeviceInfo
 import com.github.bhlangonijr.chesslib.Board
 import com.github.bhlangonijr.chesslib.Piece
@@ -89,6 +97,37 @@ private val ClearBoardTrashIcon: ImageVector by lazy {
             verticalLineTo(6f)
             horizontalLineTo(19f)
             verticalLineTo(4f)
+            close()
+        }
+    }.build()
+}
+
+private val FlipBoardIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "FlipBoard",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(fill = SolidColor(Color.White)) {
+            // Up arrow (left)
+            moveTo(9f, 3f)
+            lineTo(5f, 7f)
+            horizontalLineTo(8f)
+            verticalLineTo(14f)
+            horizontalLineTo(10f)
+            verticalLineTo(7f)
+            horizontalLineTo(13f)
+            close()
+            // Down arrow (right)
+            moveTo(16f, 17f)
+            verticalLineTo(10f)
+            horizontalLineTo(14f)
+            verticalLineTo(17f)
+            horizontalLineTo(11f)
+            lineTo(15f, 21f)
+            lineTo(19f, 17f)
             close()
         }
     }.build()
@@ -172,6 +211,7 @@ internal fun validateStartPositionAll(board: Board, sideToMove: Side): List<Stri
 
 @Composable
 fun CustomSetupScreen(
+    boardStyle: BoardStyle = BoardStyle.GREEN,
     onFeedback: () -> Unit = {},
     onBack: () -> Unit = {},
     onStartGame: (fen: String, playerColor: Side, elo: Int) -> Unit
@@ -181,6 +221,7 @@ fun CustomSetupScreen(
     var selectedPieceToPlace by rememberSaveable { mutableStateOf(Piece.WHITE_PAWN) }
     var sideToMove by rememberSaveable { mutableStateOf(Side.WHITE) }
     var isEngineNext by rememberSaveable { mutableStateOf(false) }
+    var isFlipped by rememberSaveable { mutableStateOf(false) }
     var selectedElo by rememberSaveable { mutableFloatStateOf(3650f) }
     var setupErrors by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
 
@@ -220,21 +261,42 @@ fun CustomSetupScreen(
         modifier = Modifier
             .fillMaxSize()
     ) {
-        val isWideLayout = maxWidth > maxHeight && maxWidth >= 560.dp
+        val availableWidth = maxWidth
+        val availableHeight = maxHeight
+        val isWideLayout = availableWidth > availableHeight && availableWidth >= 560.dp
 
         if (isWideLayout) {
-            val boardSize = minOf(maxHeight - 88.dp, maxWidth * 0.46f).coerceAtLeast(200.dp)
+            val needsFullScroll = availableHeight < 290.dp
+            val boardSize = minOf(availableHeight - 88.dp, availableWidth * 0.50f, 560.dp).coerceAtLeast(180.dp)
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    .then(if (needsFullScroll) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                CustomSetupBoardSection(
+                    board = board,
+                    boardSize = boardSize,
+                    isFlipped = isFlipped,
+                    boardStyle = boardStyle,
+                    onSquareClick = handleSquareClick,
+                    onSquareLongClick = handleSquareLongClick
+                )
+
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .verticalScroll(rememberScrollState()),
+                        .then(
+                            if (needsFullScroll) {
+                                Modifier
+                            } else {
+                                Modifier
+                                    .fillMaxHeight()
+                                    .verticalScroll(rememberScrollState())
+                            }
+                        ),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     AppBackButtonRow(
@@ -250,29 +312,6 @@ fun CustomSetupScreen(
                         color = colors.textPrimary
                     )
                     Spacer(modifier = Modifier.height(10.dp))
-                    Box(
-                        modifier = Modifier
-                            .size(boardSize)
-                            .clip(RoundedCornerShape(12.dp))
-                            .border(2.dp, colors.boardBorder, RoundedCornerShape(12.dp))
-                    ) {
-                        ChessBoard(
-                            board = board,
-                            selectedSquare = null,
-                            showCheckHighlight = false,
-                            onSquareClick = handleSquareClick,
-                            onSquareLongClick = handleSquareLongClick,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                }
-
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .verticalScroll(rememberScrollState()),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
                     CustomSetupControls(
                         whitePieces = whitePieces,
                         blackPieces = blackPieces,
@@ -290,6 +329,10 @@ fun CustomSetupScreen(
                         },
                         onIsEngineNextChange = {
                             isEngineNext = it
+                            onFeedback()
+                        },
+                        onFlipBoard = {
+                            isFlipped = !isFlipped
                             onFeedback()
                         },
                         onClearBoard = {
@@ -319,7 +362,15 @@ fun CustomSetupScreen(
                 }
             }
         } else {
-            val boardSize = minOf(maxWidth - 40.dp, 480.dp).coerceAtLeast(220.dp)
+            val horizontalPadding = if (availableWidth < 360.dp) 12.dp else 16.dp
+            val verticalPadding = if (availableHeight < 640.dp) 8.dp else 12.dp
+            val boardMaxByHeight = if (availableHeight >= 560.dp) {
+                (availableHeight - 300.dp).coerceAtLeast(200.dp)
+            } else {
+                (availableHeight * 0.56f).coerceAtLeast(190.dp)
+            }
+            val boardSize = minOf(availableWidth - (horizontalPadding * 2), boardMaxByHeight, 560.dp).coerceAtLeast(190.dp)
+
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -329,8 +380,8 @@ fun CustomSetupScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .widthIn(max = 560.dp)
-                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                        .widthIn(max = 600.dp)
+                        .padding(horizontal = horizontalPadding, vertical = verticalPadding),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     AppBackButtonRow(
@@ -342,30 +393,27 @@ fun CustomSetupScreen(
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = "Custom Board Setup",
-                        style = MaterialTheme.typography.headlineSmall,
+                        style = if (availableWidth < 360.dp) {
+                            MaterialTheme.typography.titleLarge
+                        } else {
+                            MaterialTheme.typography.headlineSmall
+                        },
                         fontWeight = FontWeight.Bold,
                         color = colors.textPrimary
                     )
 
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
-                    Box(
-                        modifier = Modifier
-                            .size(boardSize)
-                            .clip(RoundedCornerShape(12.dp))
-                            .border(2.dp, colors.boardBorder, RoundedCornerShape(12.dp))
-                    ) {
-                        ChessBoard(
-                            board = board,
-                            selectedSquare = null,
-                            showCheckHighlight = false,
-                            onSquareClick = handleSquareClick,
-                            onSquareLongClick = handleSquareLongClick,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
+                    CustomSetupBoardSection(
+                        board = board,
+                        boardSize = boardSize,
+                        isFlipped = isFlipped,
+                        boardStyle = boardStyle,
+                        onSquareClick = handleSquareClick,
+                        onSquareLongClick = handleSquareLongClick
+                    )
 
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
                     CustomSetupControls(
                         whitePieces = whitePieces,
@@ -374,13 +422,20 @@ fun CustomSetupScreen(
                         sideToMove = sideToMove,
                         isEngineNext = isEngineNext,
                         selectedElo = selectedElo,
-                        onSelectPiece = { selectedPieceToPlace = it },
+                        onSelectPiece = {
+                            selectedPieceToPlace = it
+                            onFeedback()
+                        },
                         onSideToMoveChange = {
                             sideToMove = it
                             onFeedback()
                         },
                         onIsEngineNextChange = {
                             isEngineNext = it
+                            onFeedback()
+                        },
+                        onFlipBoard = {
+                            isFlipped = !isFlipped
                             onFeedback()
                         },
                         onClearBoard = {
@@ -471,6 +526,95 @@ fun CustomSetupScreen(
     }
 }
 
+@Composable
+private fun CustomSetupBoardSection(
+    board: Board,
+    boardSize: Dp,
+    isFlipped: Boolean,
+    boardStyle: BoardStyle,
+    onSquareClick: (Square) -> Unit,
+    onSquareLongClick: (Square) -> Unit
+) {
+    val colors = com.example.stockfishchess.ui.theme.LocalAppColors.current
+    val topSide = if (isFlipped) Side.WHITE else Side.BLACK
+    val bottomSide = if (isFlipped) Side.BLACK else Side.WHITE
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        BoardSideBanner(
+            side = topSide,
+            modifier = Modifier.width(boardSize)
+        )
+        Box(
+            modifier = Modifier
+                .size(boardSize)
+                .clip(RoundedCornerShape(12.dp))
+                .border(2.dp, colors.boardBorder, RoundedCornerShape(12.dp))
+        ) {
+            ChessBoard(
+                board = board,
+                selectedSquare = null,
+                showCheckHighlight = false,
+                isFlipped = isFlipped,
+                boardStyle = boardStyle,
+                onSquareClick = onSquareClick,
+                onSquareLongClick = onSquareLongClick,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        BoardSideBanner(
+            side = bottomSide,
+            modifier = Modifier.width(boardSize)
+        )
+    }
+}
+
+@Composable
+private fun BoardSideBanner(
+    side: Side,
+    modifier: Modifier = Modifier
+) {
+    val colors = com.example.stockfishchess.ui.theme.LocalAppColors.current
+    val isWhite = side == Side.WHITE
+    val sideLabel = if (isWhite) "White Side" else "Black Side"
+    val swatchFill = if (isWhite) Color(0xFFF8FAFC) else Color(0xFF141821)
+    val swatchBorder = if (isWhite) Color(0xFF475569) else Color(0xFF94A3B8)
+
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(10.dp),
+        color = colors.cardBg,
+        border = BorderStroke(1.dp, colors.cardBorder),
+        shadowElevation = if (colors.isDark) 0.dp else 1.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(12.dp)
+                    .clip(CircleShape)
+                    .background(swatchFill)
+                    .border(1.5.dp, swatchBorder, CircleShape)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = sideLabel,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = colors.textPrimary,
+                maxLines = 1
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CustomSetupControls(
@@ -483,6 +627,7 @@ private fun CustomSetupControls(
     onSelectPiece: (Piece) -> Unit,
     onSideToMoveChange: (Side) -> Unit,
     onIsEngineNextChange: (Boolean) -> Unit,
+    onFlipBoard: () -> Unit,
     onClearBoard: () -> Unit,
     onEloChange: (Float) -> Unit,
     onStartClick: () -> Unit
@@ -497,73 +642,217 @@ private fun CustomSetupControls(
         elevation = CardDefaults.cardElevation(defaultElevation = colors.cardElevation),
         border = BorderStroke(1.dp, colors.cardBorder)
     ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp)
         ) {
-            listOf(whitePieces, blackPieces).forEachIndexed { rowIdx, rowPieces ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly
-                ) {
-                    rowPieces.forEach { piece ->
-                        val isSelected = selectedPieceToPlace == piece
-                        Box(
-                            modifier = Modifier
-                                .size(46.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (isSelected) Color(0xFFEBECD0) else Color(0xFF7B93C4))
-                                .border(
-                                    width = if (isSelected) 2.dp else 1.dp,
-                                    color = if (isSelected) colors.activeCardBorder else Color(0x55B8D4FF),
-                                    shape = RoundedCornerShape(10.dp)
-                                )
-                                .clickable { onSelectPiece(piece) },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            PieceView(piece = piece, modifier = Modifier.size(34.dp))
+            val tileSpacing = if (maxWidth < 260.dp) 4.dp else 6.dp
+            val tileSize = ((maxWidth - tileSpacing * 5) / 6f).coerceIn(30.dp, 48.dp)
+            val pieceSize = (tileSize * 0.74f).coerceAtLeast(22.dp)
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                listOf(whitePieces, blackPieces).forEachIndexed { rowIdx, rowPieces ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        rowPieces.forEach { piece ->
+                            val isSelected = selectedPieceToPlace == piece
+                            Box(
+                                modifier = Modifier
+                                    .size(tileSize)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (isSelected) Color(0xFFEBECD0) else Color(0xFF7B93C4))
+                                    .border(
+                                        width = if (isSelected) 2.dp else 1.dp,
+                                        color = if (isSelected) colors.activeCardBorder else Color(0x55B8D4FF),
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable { onSelectPiece(piece) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                PieceView(piece = piece, modifier = Modifier.size(pieceSize))
+                            }
                         }
                     }
+                    if (rowIdx == 0) Spacer(modifier = Modifier.height(8.dp))
                 }
-                if (rowIdx == 0) Spacer(modifier = Modifier.height(8.dp))
             }
         }
     }
 
     Spacer(modifier = Modifier.height(10.dp))
 
-    // Standalone Clear Board action button (above Turn Order card)
+    // Standalone Flip Board & Clear Board action buttons (above Turn Order card)
+    val flipBg = if (colors.isDark) Color(0xFF172542) else Color(0xFFEFF6FF)
+    val flipBorder = if (colors.isDark) Color(0x8860A5FA) else Color(0x992563EB)
+    val flipContent = if (colors.isDark) Color(0xFF93C5FD) else Color(0xFF1D4ED8)
+
     val clearBg = if (colors.isDark) Color(0xFF2B1722) else Color(0xFFFEF2F2)
     val clearBorder = if (colors.isDark) Color(0x88F87171) else Color(0x99DC2626)
     val clearContent = if (colors.isDark) Color(0xFFFCA5A5) else Color(0xFFB91C1C)
-    Surface(
-        onClick = onClearBoard,
-        shape = RoundedCornerShape(14.dp),
-        color = clearBg,
-        border = BorderStroke(1.dp, clearBorder),
-        shadowElevation = if (colors.isDark) 0.dp else 2.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(46.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxSize(),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = ClearBoardTrashIcon,
-                contentDescription = null,
-                tint = clearContent,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = "Clear Board",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = clearContent
-            )
+
+    val fontScale = LocalDensity.current.fontScale
+
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val stackButtons = fontScale >= 1.45f || maxWidth < 250.dp
+        val compactButtons = maxWidth < 280.dp
+        val iconGap = if (compactButtons) 4.dp else 8.dp
+        val actionLabelStyle = if (compactButtons) {
+            MaterialTheme.typography.labelLarge
+        } else {
+            MaterialTheme.typography.titleSmall
+        }
+        if (stackButtons) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    onClick = onFlipBoard,
+                    shape = RoundedCornerShape(14.dp),
+                    color = flipBg,
+                    border = BorderStroke(1.dp, flipBorder),
+                    shadowElevation = if (colors.isDark) 0.dp else 2.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 46.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = FlipBoardIcon,
+                            contentDescription = null,
+                            tint = flipContent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Flip Board",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = flipContent,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+                Surface(
+                    onClick = onClearBoard,
+                    shape = RoundedCornerShape(14.dp),
+                    color = clearBg,
+                    border = BorderStroke(1.dp, clearBorder),
+                    shadowElevation = if (colors.isDark) 0.dp else 2.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 46.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = ClearBoardTrashIcon,
+                            contentDescription = null,
+                            tint = clearContent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Clear Board",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = clearContent,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(if (compactButtons) 8.dp else 10.dp)
+            ) {
+                Surface(
+                    onClick = onFlipBoard,
+                    shape = RoundedCornerShape(14.dp),
+                    color = flipBg,
+                    border = BorderStroke(1.dp, flipBorder),
+                    shadowElevation = if (colors.isDark) 0.dp else 2.dp,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 46.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = FlipBoardIcon,
+                            contentDescription = null,
+                            tint = flipContent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(iconGap))
+                        Text(
+                            text = "Flip Board",
+                            style = actionLabelStyle,
+                            fontWeight = FontWeight.SemiBold,
+                            color = flipContent,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+
+                Surface(
+                    onClick = onClearBoard,
+                    shape = RoundedCornerShape(14.dp),
+                    color = clearBg,
+                    border = BorderStroke(1.dp, clearBorder),
+                    shadowElevation = if (colors.isDark) 0.dp else 2.dp,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 46.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = ClearBoardTrashIcon,
+                            contentDescription = null,
+                            tint = clearContent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(iconGap))
+                        Text(
+                            text = "Clear Board",
+                            style = actionLabelStyle,
+                            fontWeight = FontWeight.SemiBold,
+                            color = clearContent,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -577,58 +866,37 @@ private fun CustomSetupControls(
         elevation = CardDefaults.cardElevation(defaultElevation = colors.cardElevation),
         border = BorderStroke(1.dp, colors.cardBorder)
     ) {
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(14.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Side to Move Next",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.textPrimary,
-                    modifier = Modifier.weight(1f).padding(end = 8.dp)
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(Side.WHITE to "White", Side.BLACK to "Black").forEach { (side, label) ->
-                        val isSelected = sideToMove == side
-                        UniformToggleChip(
-                            label = label,
-                            isSelected = isSelected,
-                            onClick = { onSideToMoveChange(side) }
-                        )
-                    }
-                }
-            }
+            val stackOptions = fontScale >= 1.25f || maxWidth < 260.dp
+            val chipWidth = if (maxWidth < 310.dp) 74.dp else 84.dp
 
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text(
-                    text = "Who Moves Next",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.textPrimary,
-                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                AdaptiveToggleRow(
+                    label = "Side to Move Next",
+                    stacked = stackOptions,
+                    chipWidth = chipWidth,
+                    options = listOf(
+                        Triple("White", sideToMove == Side.WHITE) { onSideToMoveChange(Side.WHITE) },
+                        Triple("Black", sideToMove == Side.BLACK) { onSideToMoveChange(Side.BLACK) }
+                    )
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(false to "Human", true to "Engine").forEach { (engineFirst, label) ->
-                        val isSelected = isEngineNext == engineFirst
-                        UniformToggleChip(
-                            label = label,
-                            isSelected = isSelected,
-                            onClick = { onIsEngineNextChange(engineFirst) }
-                        )
-                    }
-                }
+
+                AdaptiveToggleRow(
+                    label = "Who Moves Next",
+                    stacked = stackOptions,
+                    chipWidth = chipWidth,
+                    options = listOf(
+                        Triple("Human", !isEngineNext) { onIsEngineNextChange(false) },
+                        Triple("Engine", isEngineNext) { onIsEngineNextChange(true) }
+                    )
+                )
             }
         }
     }
@@ -644,24 +912,10 @@ private fun CustomSetupControls(
         border = BorderStroke(1.dp, colors.cardBorder)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Engine Strength",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.textPrimary
-                )
-                Text(
-                    text = formatStrengthLabel(selectedElo.roundToInt()),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.accent
-                )
-            }
+            AdaptiveSliderHeader(
+                title = "Engine Strength",
+                valueText = formatStrengthLabel(selectedElo.roundToInt())
+            )
             val sliderColors = SliderDefaults.colors(
                 thumbColor = colors.accent,
                 activeTrackColor = colors.progressActive,
@@ -684,13 +938,10 @@ private fun CustomSetupControls(
                     )
                 }
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text("Min", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-                Text("3650 (Max)", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-            }
+            AdaptiveSliderRangeRow(
+                minLabel = "Min",
+                maxLabel = "3650 (Max)"
+            )
             Spacer(modifier = Modifier.height(8.dp))
             val context = LocalContext.current
             val hwInfo = remember { DeviceInfo.getHardwareInfo(context) }
@@ -719,13 +970,76 @@ private fun CustomSetupControls(
         ),
         modifier = Modifier
             .fillMaxWidth()
-            .height(54.dp)
+            .heightIn(min = 54.dp)
     ) {
         Text(
             text = "Start Game from Position",
             style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center
         )
+    }
+}
+
+@Composable
+private fun AdaptiveToggleRow(
+    label: String,
+    stacked: Boolean,
+    chipWidth: Dp,
+    options: List<Triple<String, Boolean, () -> Unit>>
+) {
+    val colors = com.example.stockfishchess.ui.theme.LocalAppColors.current
+    if (stacked) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.textPrimary
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                options.forEach { (optionLabel, isSelected, onClick) ->
+                    UniformToggleChip(
+                        label = optionLabel,
+                        isSelected = isSelected,
+                        onClick = onClick,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+    } else {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.textPrimary,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp)
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                options.forEach { (optionLabel, isSelected, onClick) ->
+                    UniformToggleChip(
+                        label = optionLabel,
+                        isSelected = isSelected,
+                        onClick = onClick,
+                        modifier = Modifier.width(chipWidth)
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -733,13 +1047,13 @@ private fun CustomSetupControls(
 private fun UniformToggleChip(
     label: String,
     isSelected: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val colors = com.example.stockfishchess.ui.theme.LocalAppColors.current
     Surface(
-        modifier = Modifier
-            .width(84.dp)
-            .height(38.dp)
+        modifier = modifier
+            .heightIn(min = 38.dp)
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(10.dp),
@@ -749,7 +1063,10 @@ private fun UniformToggleChip(
             color = if (isSelected) colors.chipSelectedBorder else colors.chipUnselectedBorder
         )
     ) {
-        Box(contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center
+        ) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.bodySmall,

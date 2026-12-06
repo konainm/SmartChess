@@ -5,12 +5,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -44,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.material3.ElevatedButton
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 
 @Composable
@@ -93,17 +96,24 @@ fun SettingsScreen(
         showDiscardDialog = true
     }
 
-    Box(
+    val fontScale = LocalDensity.current.fontScale
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
         contentAlignment = Alignment.TopCenter
     ) {
+        val horizontalPadding = if (maxWidth < 360.dp) 14.dp else 24.dp
+        val cardPadding = if (maxWidth < 360.dp) 14.dp else 20.dp
+        val stackThemeModes = fontScale >= 1.4f && maxWidth < 360.dp
+        val singleColBoardStyles = fontScale >= 1.4f && maxWidth < 360.dp
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 620.dp)
-                .padding(horizontal = 24.dp, vertical = 16.dp),
+                .padding(horizontal = horizontalPadding, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             AppBackButtonRow(
@@ -134,7 +144,7 @@ fun SettingsScreen(
                 elevation = CardDefaults.cardElevation(defaultElevation = colors.cardElevation),
                 border = BorderStroke(1.dp, colors.cardBorder)
             ) {
-                Column(modifier = Modifier.padding(20.dp)) {
+                Column(modifier = Modifier.padding(cardPadding)) {
                     Text(
                         text = "Appearance",
                         style = MaterialTheme.typography.titleMedium,
@@ -142,39 +152,79 @@ fun SettingsScreen(
                         color = colors.textPrimary
                     )
                     Spacer(modifier = Modifier.height(14.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        ThemeMode.entries.forEach { mode ->
-                            val isSelected = localThemeMode == mode
-                            Surface(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        localThemeMode = mode
-                                        onThemeModePreview(mode)
-                                        triggerHaptic()
-                                    },
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (isSelected) colors.chipSelectedBg else colors.chipUnselectedBg,
-                                border = BorderStroke(
-                                    width = if (isSelected) 1.5.dp else 1.dp,
-                                    color = if (isSelected) colors.chipSelectedBorder else colors.chipUnselectedBorder
-                                )
-                            ) {
-                                Box(
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 12.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = mode.label,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (isSelected) Color.White else colors.textBody,
-                                        textAlign = TextAlign.Center
+                    if (stackThemeModes) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ThemeMode.entries.forEach { mode ->
+                                val isSelected = localThemeMode == mode
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            localThemeMode = mode
+                                            onThemeModePreview(mode)
+                                            triggerHaptic()
+                                        },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isSelected) colors.chipSelectedBg else colors.chipUnselectedBg,
+                                    border = BorderStroke(
+                                        width = if (isSelected) 1.5.dp else 1.dp,
+                                        color = if (isSelected) colors.chipSelectedBorder else colors.chipUnselectedBorder
                                     )
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = mode.label,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (isSelected) Color.White else colors.textBody,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ThemeMode.entries.forEach { mode ->
+                                val isSelected = localThemeMode == mode
+                                Surface(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            localThemeMode = mode
+                                            onThemeModePreview(mode)
+                                            triggerHaptic()
+                                        },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isSelected) colors.chipSelectedBg else colors.chipUnselectedBg,
+                                    border = BorderStroke(
+                                        width = if (isSelected) 1.5.dp else 1.dp,
+                                        color = if (isSelected) colors.chipSelectedBorder else colors.chipUnselectedBorder
+                                    )
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 12.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = mode.label,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (isSelected) Color.White else colors.textBody,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -192,7 +242,7 @@ fun SettingsScreen(
                 elevation = CardDefaults.cardElevation(defaultElevation = colors.cardElevation),
                 border = BorderStroke(1.dp, colors.cardBorder)
             ) {
-                Column(modifier = Modifier.padding(20.dp)) {
+                Column(modifier = Modifier.padding(cardPadding)) {
                     Text(
                         text = "Board Style",
                         style = MaterialTheme.typography.titleMedium,
@@ -207,11 +257,12 @@ fun SettingsScreen(
                     )
                     Spacer(modifier = Modifier.height(14.dp))
                     
+                    val boardCols = if (singleColBoardStyles) 1 else 2
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        BoardStyle.entries.chunked(2).forEach { rowStyles ->
+                        BoardStyle.entries.chunked(boardCols).forEach { rowStyles ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -261,7 +312,7 @@ fun SettingsScreen(
                                     }
                                 }
                                 // Fill empty space if odd number of styles
-                                if (rowStyles.size == 1) {
+                                if (boardCols == 2 && rowStyles.size == 1) {
                                     Spacer(modifier = Modifier.weight(1f))
                                 }
                             }
@@ -280,7 +331,7 @@ fun SettingsScreen(
                 elevation = CardDefaults.cardElevation(defaultElevation = colors.cardElevation),
                 border = BorderStroke(1.dp, colors.cardBorder)
             ) {
-                Column(modifier = Modifier.padding(20.dp)) {
+                Column(modifier = Modifier.padding(cardPadding)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -372,12 +423,13 @@ fun SettingsScreen(
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(56.dp)
+                    .heightIn(min = 56.dp)
             ) {
                 Text(
                     text = "Save Settings",
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center
                 )
             }
         }
