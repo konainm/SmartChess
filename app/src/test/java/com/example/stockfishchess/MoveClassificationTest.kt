@@ -76,7 +76,7 @@ class MoveClassificationTest {
     }
 
     @Test
-    fun expectedPointsThresholdsClassifyBestNullMistakeAndBlunder() {
+    fun expectedPointsThresholdsClassifyAllTenMoveTiers() {
         val boardBefore = Board().apply {
             loadFromFen("r1bq1rk1/ppp2ppp/2np1n2/2b1p3/2B1P3/2NP1N2/PPP2PPP/R1BQ1RK1 w - - 0 7")
         }
@@ -99,8 +99,41 @@ class MoveClassificationTest {
             )
         )
 
-        // Small inaccuracy (~0.06 EP drop, +20 -> -45 cp) stays clean (null) in our 6-category model
-        assertNull(
+        // Excellent move (~0.01 EP drop, +20 -> +10 cp, non-top move)
+        assertEquals(
+            MoveClassification.EXCELLENT,
+            MoveClassifier.classify(
+                plyIndex = 13,
+                initialFen = Constants.startStandardFENPosition,
+                uciMovesUpToPly = emptyList(),
+                boardBefore = boardBefore,
+                boardAfter = boardAfter,
+                move = move,
+                evalBefore = EngineEvaluation(whiteCentipawns = 20, bestMoveUci = "a2a3", secondWhiteCentipawns = 10),
+                evalAfter = EngineEvaluation(whiteCentipawns = 10),
+                isBookMoveOverride = false
+            )
+        )
+
+        // Good move (~0.035 EP drop, +20 -> -20 cp)
+        assertEquals(
+            MoveClassification.GOOD,
+            MoveClassifier.classify(
+                plyIndex = 13,
+                initialFen = Constants.startStandardFENPosition,
+                uciMovesUpToPly = emptyList(),
+                boardBefore = boardBefore,
+                boardAfter = boardAfter,
+                move = move,
+                evalBefore = EngineEvaluation(whiteCentipawns = 20, bestMoveUci = "a2a3", secondWhiteCentipawns = 10),
+                evalAfter = EngineEvaluation(whiteCentipawns = -20),
+                isBookMoveOverride = false
+            )
+        )
+
+        // Inaccuracy (~0.06 EP drop, +20 -> -45 cp)
+        assertEquals(
+            MoveClassification.INACCURACY,
             MoveClassifier.classify(
                 plyIndex = 13,
                 initialFen = Constants.startStandardFENPosition,
@@ -130,7 +163,41 @@ class MoveClassificationTest {
             )
         )
 
-        // Blunder (>= 0.20 EP drop, +20 -> -300 cp)
+        // Miss: opponent just gave a winning tactic (+350 cp available, was equal two plies ago)
+        // and player missed it, keeping position equal (+10 cp -> epPlayed ~0.51 >= 0.45)
+        assertEquals(
+            MoveClassification.MISS,
+            MoveClassifier.classify(
+                plyIndex = 13,
+                initialFen = Constants.startStandardFENPosition,
+                uciMovesUpToPly = emptyList(),
+                boardBefore = boardBefore,
+                boardAfter = boardAfter,
+                move = move,
+                evalBefore = EngineEvaluation(whiteCentipawns = 350, bestMoveUci = "a2a3", secondWhiteCentipawns = 10),
+                evalAfter = EngineEvaluation(whiteCentipawns = 10),
+                evalTwoPliesAgo = EngineEvaluation(whiteCentipawns = 15),
+                isBookMoveOverride = false
+            )
+        )
+
+        // Miss: missed forced mate while remaining equal/ahead
+        assertEquals(
+            MoveClassification.MISS,
+            MoveClassifier.classify(
+                plyIndex = 13,
+                initialFen = Constants.startStandardFENPosition,
+                uciMovesUpToPly = emptyList(),
+                boardBefore = boardBefore,
+                boardAfter = boardAfter,
+                move = move,
+                evalBefore = EngineEvaluation(mateInMovesForWhite = 2, bestMoveUci = "a2a3"),
+                evalAfter = EngineEvaluation(whiteCentipawns = 20),
+                isBookMoveOverride = false
+            )
+        )
+
+        // Blunder (>= 0.20 EP drop into losing position, +20 -> -300 cp)
         assertEquals(
             MoveClassification.BLUNDER,
             MoveClassifier.classify(
@@ -209,10 +276,10 @@ class MoveClassificationTest {
     }
 
     @Test
-    fun gameAnalysisCodecV2RoundTripsMultiPv2AndReadsLegacyV1() {
+    fun gameAnalysisCodecV3RoundTripsMultiPv2AndUpgradesLegacyPayloads() {
         val moves = listOf("e2e4", "e7e5", "g1f3", "b8c6")
         val req = GameAnalysisRequest(
-            savedGameId = "test-v2",
+            savedGameId = "test-v3",
             title = "Test",
             whiteName = "White",
             blackName = "Black",
@@ -231,16 +298,18 @@ class MoveClassificationTest {
         )
         val original = GameAnalyzer.computeResult(req, fens, parsedMoves, evals)
         val encoded = GameAnalysisCodec.encode(original)
-        assertTrue(encoded.startsWith("GA2;"))
+        assertTrue(encoded.startsWith("GA3;"))
 
         val decoded = GameAnalysisCodec.decode(encoded, req)
         assertNotNull(decoded)
         assertEquals(evals, decoded!!.evalByPly)
+        assertEquals(original.classificationsByPly, decoded.classificationsByPly)
 
-        // Legacy GA1 string without MultiPV2 still decodes cleanly
+        // Legacy GA1 string auto-upgrades cleanly to the 10-category model & accuracy from saved evals
         val legacyGa1 = "GA1;950,920,0,0;c25:e2e4,c20:e7e5,c30:g1f3,c25:b8c6,c30:f1b5;1=3,2=3,3=3,4=3"
         val decodedLegacy = GameAnalysisCodec.decode(legacyGa1, req)
         assertNotNull(decodedLegacy)
-        assertEquals(95.0, decodedLegacy!!.whiteAccuracy, 0.01)
+        assertEquals(MoveClassification.BOOK, decodedLegacy!!.classificationsByPly[1])
+        assertEquals(100.0, decodedLegacy.whiteAccuracy, 0.01)
     }
 }

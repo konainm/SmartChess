@@ -22,8 +22,12 @@ enum class MoveClassification(
     BRILLIANT("Brilliant", "!!", 0xFF1AC9A0),
     GREAT("Great Move", "!", 0xFF3B92F6),
     BEST("Best Move", "★", 0xFF6BC33E),
+    EXCELLENT("Excellent", "👍", 0xFF79C447),
+    GOOD("Good", "✓", 0xFF88AB75),
     BOOK("Book Move", "📖", 0xFFC98C4B),
-    MISTAKE("Mistake", "?", 0xFFF0B92E),
+    INACCURACY("Inaccuracy", "?!", 0xFFF2C230),
+    MISTAKE("Mistake", "?", 0xFFE68A2E),
+    MISS("Miss", "✕", 0xFFEB6559),
     BLUNDER("Blunder", "??", 0xFFCC2D26)
 }
 
@@ -145,10 +149,14 @@ object MoveClassifier {
     private const val BEST_EP_TOLERANCE = 0.002
     private const val GREAT_EP_TOLERANCE = 0.005
     private const val BRILLIANT_EP_TOLERANCE = 0.02
+    private const val EXCELLENT_EP_MAX = 0.02
+    private const val INACCURACY_EP_DROP = 0.05
     private const val MISTAKE_EP_DROP = 0.10
+    private const val MISS_EP_DROP = 0.14
     private const val BLUNDER_EP_DROP = 0.20
     private const val GREAT_ONLY_MOVE_GAP = 0.14
     private const val GREAT_SWING_SECOND_GAP = 0.08
+    private const val MISS_SECOND_MOVE_GAP = 0.16
 
     fun isOpeningBookMove(
         initialFen: String?,
@@ -205,24 +213,50 @@ object MoveClassifier {
 
         val legalCount = runCatching { MoveGenerator.generateLegalMoves(boardBefore).size }.getOrDefault(10)
 
-        // 2. Blunder (??): >= 0.20 Expected Points lost, walked into mate, or threw away forced mate
-        val missedForcedMate = moverMateBefore != null && moverMateBefore > 0 &&
-            (moverMateAfter == null || moverMateAfter <= 0) && epPlayed < 0.80
-        if (walkedIntoMate || missedForcedMate || epLoss >= BLUNDER_EP_DROP) {
+        // 2. Walked into forced mate -> always Blunder (??)
+        if (walkedIntoMate) {
             return MoveClassification.BLUNDER
         }
 
-        // 3. Mistake (?): 0.10 <= ΔEP < 0.20
+        // 3. Missed forced mate:
+        //    - If the player threw away mate and became losing (epPlayed < 0.40) -> Blunder (??)
+        //    - If the player missed mate while staying equal or winning -> Miss (✕)
+        val missedForcedMate = moverMateBefore != null && moverMateBefore > 0 &&
+            (moverMateAfter == null || moverMateAfter <= 0)
+        if (missedForcedMate) {
+            return if (epPlayed < 0.40) MoveClassification.BLUNDER else MoveClassification.MISS
+        }
+
+        // 4. Miss (✕): Failed to capitalize on a clear winning tactical opportunity / opponent error,
+        //    dropping significant Expected Points while remaining non-losing (epPlayed >= 0.45).
+        val hadWinningChance = epBest >= 0.72
+        val opponentGaveTactic = (epTwoPliesAgo != null && epTwoPliesAgo <= 0.62) ||
+            (secondEpDrop != null && secondEpDrop >= MISS_SECOND_MOVE_GAP)
+        if (hadWinningChance && opponentGaveTactic && epLoss >= MISS_EP_DROP && epPlayed >= 0.45) {
+            return MoveClassification.MISS
+        }
+
+        // 5. Blunder (??): >= 0.20 Expected Points lost
+        if (epLoss >= BLUNDER_EP_DROP) {
+            return MoveClassification.BLUNDER
+        }
+
+        // 6. Mistake (?): 0.10 <= ΔEP < 0.20
         if (epLoss >= MISTAKE_EP_DROP) {
             return MoveClassification.MISTAKE
         }
 
-        // Forced single legal move shouldn't receive praise badges
-        if (legalCount <= 1) {
-            return null
+        // 7. Inaccuracy (?!): 0.05 <= ΔEP < 0.10
+        if (epLoss >= INACCURACY_EP_DROP) {
+            return MoveClassification.INACCURACY
         }
 
-        // 4. Brilliant (!!): Good piece sacrifice meeting all 3 Chess.com guardrails:
+        // Forced single legal move is classified as Best (without Brilliant/Great praise)
+        if (legalCount <= 1) {
+            return MoveClassification.BEST
+        }
+
+        // 8. Brilliant (!!): Good piece sacrifice meeting all 3 Chess.com guardrails:
         //    (1) Genuine material sacrifice (piece left en prise or offered for lesser value)
         //    (2) Sound outcome (Best or virtually Best, ΔEP <= 0.02, and not losing after)
         //    (3) Not already completely winning even without the sacrifice
@@ -241,7 +275,7 @@ object MoveClassifier {
             return MoveClassification.BRILLIANT
         }
 
-        // 5. Great Move (!): Best move that either:
+        // 9. Great Move (!): Best move that either:
         //    (A) Is the "only good move" in a sharp position (MultiPV=2 gap >= 0.14 EP), OR
         //    (B) Swings the game from losing -> equal or equal -> winning
         val qualifiesAsBestForGreat = isTopMove || (epLoss <= GREAT_EP_TOLERANCE && bestUci != null)
@@ -274,13 +308,18 @@ object MoveClassifier {
             }
         }
 
-        // 6. Best Move (★): Matches engine's #1 choice or ties it in evaluation (ΔEP == 0.00)
-        if (isTopMove || (bestUci != null && epLoss <= BEST_EP_TOLERANCE)) {
+        // 10. Best Move (★): Matches engine's #1 choice or ties it in evaluation (ΔEP <= 0.002)
+        if (isTopMove || epLoss <= BEST_EP_TOLERANCE) {
             return MoveClassification.BEST
         }
 
-        // Excellent (0.00-0.02), Good (0.02-0.05), and Inaccuracy (0.05-0.10): keep clean (6 categories)
-        return null
+        // 11. Excellent (👍): Very close to engine's top move (0.002 < ΔEP <= 0.02)
+        if (epLoss <= EXCELLENT_EP_MAX) {
+            return MoveClassification.EXCELLENT
+        }
+
+        // 12. Good (✓): Solid move (0.02 < ΔEP < 0.05)
+        return MoveClassification.GOOD
     }
 
     /**

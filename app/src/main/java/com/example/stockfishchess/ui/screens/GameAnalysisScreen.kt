@@ -454,8 +454,12 @@ fun GameAnalysisScreen(
                                 MoveClassification.BRILLIANT to "Brilliant",
                                 MoveClassification.GREAT to "Great",
                                 MoveClassification.BEST to "Best",
+                                MoveClassification.EXCELLENT to "Excellent",
+                                MoveClassification.GOOD to "Good",
                                 MoveClassification.BOOK to "Book",
+                                MoveClassification.INACCURACY to "Inaccuracy",
                                 MoveClassification.MISTAKE to "Mistake",
+                                MoveClassification.MISS to "Miss",
                                 MoveClassification.BLUNDER to "Blunder"
                             )
                             MoveClassification.entries.forEach { classification ->
@@ -464,6 +468,10 @@ fun GameAnalysisScreen(
                                 // High-contrast theme-aware ink colors (WCAG AA/AAA on both white and dark cards)
                                 val countColor = if (colors.isDark) {
                                     when (classification) {
+                                        MoveClassification.GREAT -> Color(0xFF5FA8FF)
+                                        MoveClassification.GOOD -> Color(0xFF96BA84)
+                                        MoveClassification.MISTAKE -> Color(0xFFF09638)
+                                        MoveClassification.MISS -> Color(0xFFFF7568)
                                         MoveClassification.BLUNDER -> Color(0xFFEF4444)
                                         else -> Color(classification.badgeColorHex)
                                     }
@@ -472,8 +480,12 @@ fun GameAnalysisScreen(
                                         MoveClassification.BRILLIANT -> Color(0xFF0A8569)
                                         MoveClassification.GREAT -> Color(0xFF1D5FD6)
                                         MoveClassification.BEST -> Color(0xFF2B7A1E)
+                                        MoveClassification.EXCELLENT -> Color(0xFF358221)
+                                        MoveClassification.GOOD -> Color(0xFF4A7337)
                                         MoveClassification.BOOK -> Color(0xFF8F541B)
-                                        MoveClassification.MISTAKE -> Color(0xFFB36B00)
+                                        MoveClassification.INACCURACY -> Color(0xFFAD7D00)
+                                        MoveClassification.MISTAKE -> Color(0xFFC25E00)
+                                        MoveClassification.MISS -> Color(0xFFD14334)
                                         MoveClassification.BLUNDER -> Color(0xFFC41E1A)
                                     }
                                 }
@@ -826,11 +838,15 @@ private fun EvaluationHistoryGraph(
                 )
             )
 
-            // Ringed colored dots for notable moves (Brilliant, Great, Mistake, Blunder)
+            // Ringed colored dots for notable moves (Brilliant, Great, Inaccuracy, Mistake, Miss, Blunder)
             val haloRadius = 4.4.dp.toPx()
             val dotRadius = 3.2.dp.toPx()
             for ((ply, cls) in classificationsByPly) {
-                if (cls == MoveClassification.BEST || cls == MoveClassification.BOOK) continue
+                if (cls == MoveClassification.BEST ||
+                    cls == MoveClassification.EXCELLENT ||
+                    cls == MoveClassification.GOOD ||
+                    cls == MoveClassification.BOOK
+                ) continue
                 val eval = evalByPly.getOrNull(ply) ?: continue
                 val x = ((ply / denom) * w).coerceIn(haloRadius, w - haloRadius)
                 val frac = eval.whiteAdvantageFraction().coerceIn(0.06f, 0.94f)

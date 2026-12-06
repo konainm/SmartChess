@@ -162,7 +162,7 @@ object GameAnalyzer {
                 moverSide = moverSide,
                 evalBefore = evalBefore,
                 evalAfter = evalAfter,
-                isBook = classification == MoveClassification.BOOK
+                classification = classification
             )
             if (moverSide == Side.WHITE) {
                 whiteMoveAccuracies.add(moveAccuracy)
@@ -187,27 +187,53 @@ object GameAnalyzer {
     }
 
     /**
-     * Lichess-style win-probability move accuracy on a 0..100 scale.
+     * 10-category Expected Points move accuracy on a 0..100 scale.
+     * Top engine moves and opening theory score 100.0; sub-optimal moves decay smoothly
+     * with Expected Points loss, calibrated to each of the 10 move classification tiers.
      */
     internal fun computeMoveAccuracy(
         moverSide: Side,
         evalBefore: EngineEvaluation,
         evalAfter: EngineEvaluation,
-        isBook: Boolean
+        classification: MoveClassification?
     ): Double {
-        if (isBook) return 100.0
+        when (classification) {
+            MoveClassification.BOOK,
+            MoveClassification.BRILLIANT,
+            MoveClassification.GREAT,
+            MoveClassification.BEST -> return 100.0
+            else -> Unit
+        }
         val beforeWhite = evalBefore.whiteExpectedPoints() * 100.0
         val afterWhite = evalAfter.whiteExpectedPoints() * 100.0
         val beforeMover = if (moverSide == Side.WHITE) beforeWhite else (100.0 - beforeWhite)
         val afterMover = if (moverSide == Side.WHITE) afterWhite else (100.0 - afterWhite)
         val winDrop = (beforeMover - afterMover).coerceAtLeast(0.0)
-        return (103.1668 * exp(-0.04354 * winDrop) - 3.1669).coerceIn(0.0, 100.0)
+        val rawCurve = (103.1668 * exp(-0.04354 * winDrop) - 3.1669).coerceIn(0.0, 100.0)
+
+        return when (classification) {
+            MoveClassification.EXCELLENT -> rawCurve.coerceIn(88.0, 99.0)
+            MoveClassification.GOOD -> rawCurve.coerceIn(72.0, 88.0)
+            MoveClassification.INACCURACY -> rawCurve.coerceIn(50.0, 72.0)
+            MoveClassification.MISTAKE -> rawCurve.coerceIn(22.0, 50.0)
+            MoveClassification.MISS -> rawCurve.coerceIn(18.0, 42.0)
+            MoveClassification.BLUNDER -> rawCurve.coerceIn(0.0, 22.0)
+            else -> rawCurve
+        }
     }
 
+    /**
+     * Blends arithmetic and harmonic means (CAPS2 / Lichess style) so blunders, misses,
+     * and mistakes meaningfully lower overall game accuracy while clean games stay near 100%.
+     */
     private fun aggregateAccuracy(moveAccuracies: List<Double>): Double {
         if (moveAccuracies.isEmpty()) return 0.0
-        val mean = moveAccuracies.average()
-        return ((mean * 10.0).roundToInt() / 10.0).coerceIn(0.0, 100.0)
+        val arithmeticMean = moveAccuracies.average()
+        if (arithmeticMean <= 0.0) return 0.0
+        val reciprocalSum = moveAccuracies.sumOf { 1.0 / it.coerceAtLeast(5.0) }
+        val harmonicMean = moveAccuracies.size / reciprocalSum
+        val blended = 0.5 * arithmeticMean + 0.5 * harmonicMean
+        return ((blended * 10.0).roundToInt() / 10.0).coerceIn(0.0, 100.0)
     }
 }
 
@@ -218,10 +244,11 @@ object GameAnalyzer {
 object GameAnalysisCodec {
     private const val PREFIX_V1 = "GA1"
     private const val PREFIX_V2 = "GA2"
+    private const val PREFIX_V3 = "GA3"
 
     fun encode(result: GameAnalysisResult): String {
         val sb = StringBuilder()
-        sb.append(PREFIX_V2).append(';')
+        sb.append(PREFIX_V3).append(';')
         sb.append((result.whiteAccuracy * 10.0).roundToInt()).append(',')
         sb.append((result.blackAccuracy * 10.0).roundToInt()).append(",0,0;")
 
@@ -263,7 +290,8 @@ object GameAnalysisCodec {
     fun decode(raw: String?, request: GameAnalysisRequest): GameAnalysisResult? {
         if (raw.isNullOrBlank()) return null
         val sections = raw.split(';')
-        if (sections.size < 4 || (sections[0] != PREFIX_V1 && sections[0] != PREFIX_V2)) return null
+        val version = sections.getOrNull(0)
+        if (sections.size < 4 || (version != PREFIX_V1 && version != PREFIX_V2 && version != PREFIX_V3)) return null
 
         val header = sections[1].split(',')
         if (header.size < 2) return null
@@ -318,6 +346,17 @@ object GameAnalysisCodec {
                     secondMateInMovesForWhite = secondMate
                 )
             }
+        }
+
+        // Legacy GA1 / GA2 payloads used the old 6-category ordinal table and old accuracy curve.
+        // Re-derive the full 10-category classifications and updated accuracy directly from the saved evaluations.
+        if (version != PREFIX_V3) {
+            return GameAnalyzer.computeResult(
+                request = request,
+                fensByPly = fensByPly,
+                moves = moves,
+                evalByPly = evalByPly
+            )
         }
 
         val classifications = mutableMapOf<Int, MoveClassification>()

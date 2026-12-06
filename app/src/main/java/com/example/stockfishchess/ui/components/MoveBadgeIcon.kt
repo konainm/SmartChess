@@ -70,6 +70,87 @@ private val BookBadgeIcon: ImageVector by lazy {
     }.build()
 }
 
+private val ThumbsUpBadgeIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "ExcellentThumbsUp",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(fill = SolidColor(Color.White)) {
+            // Cuff
+            moveTo(2.5f, 10.5f)
+            horizontalLineTo(6.2f)
+            verticalLineTo(20.5f)
+            horizontalLineTo(2.5f)
+            close()
+            // Hand & raised thumb
+            moveTo(21.2f, 11.2f)
+            curveTo(21.2f, 10.1f, 20.3f, 9.2f, 19.2f, 9.2f)
+            horizontalLineTo(14.1f)
+            lineTo(14.9f, 5.4f)
+            curveTo(15.0f, 4.9f, 14.9f, 4.3f, 14.5f, 3.9f)
+            lineTo(13.6f, 3.0f)
+            lineTo(8.1f, 8.6f)
+            curveTo(7.8f, 8.9f, 7.6f, 9.4f, 7.6f, 9.9f)
+            verticalLineTo(18.5f)
+            curveTo(7.6f, 19.6f, 8.5f, 20.5f, 9.6f, 20.5f)
+            horizontalLineTo(17.3f)
+            curveTo(18.1f, 20.5f, 18.8f, 20.0f, 19.1f, 19.3f)
+            lineTo(21.1f, 13.7f)
+            curveTo(21.2f, 13.4f, 21.2f, 13.1f, 21.2f, 12.8f)
+            close()
+        }
+    }.build()
+}
+
+private val CheckBadgeIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "GoodCheck",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(fill = SolidColor(Color.White)) {
+            moveTo(9.2f, 16.4f)
+            lineTo(5.0f, 12.2f)
+            lineTo(3.1f, 14.1f)
+            lineTo(9.2f, 20.2f)
+            lineTo(21.0f, 8.4f)
+            lineTo(19.1f, 6.5f)
+            close()
+        }
+    }.build()
+}
+
+private val MissCrossBadgeIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "MissCross",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(fill = SolidColor(Color.White)) {
+            moveTo(19.0f, 6.8f)
+            lineTo(17.2f, 5.0f)
+            lineTo(12.0f, 10.2f)
+            lineTo(6.8f, 5.0f)
+            lineTo(5.0f, 6.8f)
+            lineTo(10.2f, 12.0f)
+            lineTo(5.0f, 17.2f)
+            lineTo(6.8f, 19.0f)
+            lineTo(12.0f, 13.8f)
+            lineTo(17.2f, 19.0f)
+            lineTo(19.0f, 17.2f)
+            lineTo(13.8f, 12.0f)
+            close()
+        }
+    }.build()
+}
+
 @Composable
 fun MoveClassificationBadge(
     classification: MoveClassification,
@@ -98,12 +179,39 @@ fun MoveClassificationBadge(
                 )
             }
 
+            MoveClassification.EXCELLENT -> {
+                Icon(
+                    imageVector = ThumbsUpBadgeIcon,
+                    contentDescription = classification.label,
+                    tint = Color.White,
+                    modifier = Modifier.size(size * 0.58f)
+                )
+            }
+
+            MoveClassification.GOOD -> {
+                Icon(
+                    imageVector = CheckBadgeIcon,
+                    contentDescription = classification.label,
+                    tint = Color.White,
+                    modifier = Modifier.size(size * 0.64f)
+                )
+            }
+
             MoveClassification.BOOK -> {
                 Icon(
                     imageVector = BookBadgeIcon,
                     contentDescription = classification.label,
                     tint = Color.White,
                     modifier = Modifier.size(size * 0.62f)
+                )
+            }
+
+            MoveClassification.MISS -> {
+                Icon(
+                    imageVector = MissCrossBadgeIcon,
+                    contentDescription = classification.label,
+                    tint = Color.White,
+                    modifier = Modifier.size(size * 0.60f)
                 )
             }
 
