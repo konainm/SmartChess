@@ -47,16 +47,23 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.example.stockfishchess.engine.EngineEvaluation
 import com.example.stockfishchess.engine.StockfishEngine
+import com.example.stockfishchess.game.GameAnalysisCodec
+import com.example.stockfishchess.game.GameAnalysisRequest
+import com.example.stockfishchess.game.GameAnalysisResult
+import com.example.stockfishchess.game.GameAnalyzer
 import com.example.stockfishchess.game.GameMode
 import com.example.stockfishchess.game.GameViewModel
 import com.example.stockfishchess.game.MoveClassification
 import com.example.stockfishchess.game.MoveClassifier
+import com.example.stockfishchess.game.OpeningBook
+import com.example.stockfishchess.game.SavedGame
 import com.example.stockfishchess.game.SavedGamesRepository
 import com.example.stockfishchess.nearby.NearbyConnectionManager
 import com.example.stockfishchess.nearby.NearbyConnectionState
 import com.example.stockfishchess.nearby.NearbyMessage
 import com.example.stockfishchess.nearby.NearbyProtocol
 import com.example.stockfishchess.ui.screens.CustomSetupScreen
+import com.example.stockfishchess.ui.screens.GameAnalysisScreen
 import com.example.stockfishchess.ui.screens.GameScreen
 import com.example.stockfishchess.ui.screens.GameSetupScreen
 import com.example.stockfishchess.ui.screens.HostColorChoice
@@ -69,9 +76,12 @@ import com.example.stockfishchess.ui.theme.StockfishChessTheme
 import com.example.stockfishchess.utils.PgnExporter
 import com.example.stockfishchess.utils.SettingsManager
 import com.example.stockfishchess.utils.ThemeMode
+import com.github.bhlangonijr.chesslib.Board
+import com.github.bhlangonijr.chesslib.Constants
 import com.github.bhlangonijr.chesslib.Side
 import com.github.bhlangonijr.chesslib.Square
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -167,9 +177,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Pre-warm native Stockfish + NNUE off the main thread right after the first frame renders
+            // Pre-warm native Stockfish + NNUE and the offline ECO opening book off the main thread
             LaunchedEffect(Unit) {
                 withFrameNanos { }
+                launch(Dispatchers.Default) {
+                    OpeningBook.size()
+                }
                 stockfishEngine.start()
             }
 
@@ -181,6 +194,169 @@ class MainActivity : ComponentActivity() {
 
                 var isEngineThinking by remember { mutableStateOf(false) }
                 var searchToken by rememberSaveable { mutableIntStateOf(0) }
+
+                var sharedEvalCache by remember { mutableStateOf<Map<String, EngineEvaluation>>(emptyMap()) }
+                var pendingAnalysisRequest by remember { mutableStateOf<GameAnalysisRequest?>(null) }
+                var completedAnalysisResult by remember { mutableStateOf<GameAnalysisResult?>(null) }
+                var isRunningGameAnalysis by remember { mutableStateOf(false) }
+                var analysisProgressDone by remember { mutableIntStateOf(0) }
+                var analysisProgressTotal by remember { mutableIntStateOf(0) }
+                var analysisJob by remember { mutableStateOf<Job?>(null) }
+                var lastSavedLiveGameId by remember { mutableStateOf<String?>(null) }
+
+                fun clearSessionAnalysis() {
+                    analysisJob?.cancel()
+                    analysisJob = null
+                    isRunningGameAnalysis = false
+                    pendingAnalysisRequest = null
+                    completedAnalysisResult = null
+                    lastSavedLiveGameId = null
+                }
+
+                fun matchesAnalysisRequest(
+                    existing: GameAnalysisResult?,
+                    target: GameAnalysisRequest
+                ): Boolean = existing != null &&
+                    existing.request.initialFen == target.initialFen &&
+                    existing.request.uciMoves == target.uciMoves &&
+                    existing.request.whiteName == target.whiteName &&
+                    existing.request.blackName == target.blackName
+
+                fun hydrateSavedGameAnalysis(savedGame: SavedGame) {
+                    clearSessionAnalysis()
+                    val rawAnalysis = savedGame.analysisData
+                    if (rawAnalysis.isNullOrBlank()) return
+                    val isEngineGame = savedGame.mode == GameMode.ONE_PLAYER && !savedGame.isImportedPgn
+                    val req = GameAnalysisRequest(
+                        savedGameId = savedGame.id,
+                        title = savedGame.title,
+                        whiteName = savedGame.whitePlayerName,
+                        blackName = savedGame.blackPlayerName,
+                        initialFen = savedGame.initialFen,
+                        uciMoves = savedGame.uciMoves,
+                        resultTag = savedGame.resultTag,
+                        statusSummary = savedGame.statusSummary,
+                        isEngineGame = isEngineGame,
+                        engineSide = if (isEngineGame) savedGame.playerSide.flip() else null,
+                        engineElo = savedGame.engineElo
+                    )
+                    scope.launch {
+                        val decoded = withContext(Dispatchers.Default) {
+                            GameAnalysisCodec.decode(rawAnalysis, req)
+                        }
+                        if (decoded != null && gameViewModel.getLastLoadedSavedGame()?.id == savedGame.id) {
+                            pendingAnalysisRequest = req
+                            completedAnalysisResult = decoded
+                            sharedEvalCache = sharedEvalCache + decoded.toEvalCache()
+                        }
+                    }
+                }
+
+                fun startGameAnalysis(request: GameAnalysisRequest) {
+                    analysisJob?.cancel()
+                    analysisJob = null
+                    searchToken++
+                    stockfishEngine.stop()
+                    isEngineThinking = false
+
+                    val existing = completedAnalysisResult
+                    if (matchesAnalysisRequest(existing, request) && existing != null) {
+                        val updatedResult = if (request.savedGameId != null && existing.request.savedGameId != request.savedGameId) {
+                            existing.copy(request = request)
+                        } else {
+                            existing
+                        }
+                        completedAnalysisResult = updatedResult
+                        pendingAnalysisRequest = updatedResult.request
+                        if (request.savedGameId != null) {
+                            scope.launch {
+                                val encoded = withContext(Dispatchers.Default) {
+                                    GameAnalysisCodec.encode(updatedResult)
+                                }
+                                savedGamesRepository.updateSavedGameAnalysis(request.savedGameId, encoded)
+                            }
+                        }
+                        if (navController.currentDestination?.route != "game_analysis") {
+                            navController.navigate("game_analysis")
+                        }
+                        return
+                    }
+
+                    pendingAnalysisRequest = request
+                    completedAnalysisResult = null
+                    isRunningGameAnalysis = true
+                    analysisProgressDone = 0
+                    analysisProgressTotal = (request.uciMoves.size + 1).coerceAtLeast(1)
+                    if (navController.currentDestination?.route != "game_analysis") {
+                        navController.navigate("game_analysis")
+                    }
+
+                    analysisJob = scope.launch {
+                        try {
+                            val (fens, moves) = withContext(Dispatchers.Default) {
+                                GameAnalyzer.buildPositions(request.initialFen, request.uciMoves)
+                            }
+                            analysisProgressTotal = fens.size.coerceAtLeast(1)
+                            stockfishEngine.start()
+
+                            val localCache = sharedEvalCache.toMutableMap()
+                            val evalByPly = ArrayList<EngineEvaluation>(fens.size)
+
+                            for ((idx, fen) in fens.withIndex()) {
+                                var eval = localCache[fen]
+                                if (eval == null) {
+                                    val terminalEval = withContext(Dispatchers.Default) {
+                                        val b = runCatching {
+                                            Board().apply { loadFromFen(fen) }
+                                        }.getOrNull()
+                                        when {
+                                            b == null -> null
+                                            b.isMated -> {
+                                                val whiteWon = b.sideToMove == Side.BLACK
+                                                EngineEvaluation(
+                                                    isTerminalWhiteWin = whiteWon,
+                                                    isTerminalBlackWin = !whiteWon
+                                                )
+                                            }
+                                            b.isStaleMate || b.isDraw -> EngineEvaluation(whiteCentipawns = 0)
+                                            else -> null
+                                        }
+                                    }
+                                    eval = terminalEval
+                                        ?: stockfishEngine.evaluatePosition(fen, maxThinkTimeMs = 240L)
+                                        ?: EngineEvaluation(whiteCentipawns = 0)
+                                    localCache[fen] = eval
+                                }
+                                evalByPly.add(eval)
+                                analysisProgressDone = idx + 1
+                            }
+
+                            val result = withContext(Dispatchers.Default) {
+                                GameAnalyzer.computeResult(
+                                    request = request,
+                                    fensByPly = fens,
+                                    moves = moves,
+                                    evalByPly = evalByPly
+                                )
+                            }
+                            sharedEvalCache = localCache.toMap()
+                            completedAnalysisResult = result
+
+                            val targetSavedId = request.savedGameId
+                            if (targetSavedId != null) {
+                                val encoded = withContext(Dispatchers.Default) {
+                                    GameAnalysisCodec.encode(result)
+                                }
+                                savedGamesRepository.updateSavedGameAnalysis(targetSavedId, encoded)
+                            }
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            stockfishEngine.stop()
+                            throw e
+                        } finally {
+                            isRunningGameAnalysis = false
+                        }
+                    }
+                }
 
                 var nearbyTimeMinutes by rememberSaveable { mutableIntStateOf(10) }
                 var nearbyTimeIncrementSeconds by rememberSaveable { mutableIntStateOf(0) }
@@ -342,6 +518,7 @@ class MainActivity : ComponentActivity() {
                                             timeIncrementSeconds = timeIncrementSeconds
                                         )
                                     )
+                                    clearSessionAnalysis()
                                     gameViewModel.startGame(
                                         mode = GameMode.NEARBY_TWO_PLAYER,
                                         timeMinutes = timeMinutes,
@@ -386,6 +563,7 @@ class MainActivity : ComponentActivity() {
                                     latestNearbyPlayerName.ifBlank { Build.MODEL.ifBlank { "Player" } },
                                     "Player"
                                 )
+                                clearSessionAnalysis()
                                 gameViewModel.startGame(
                                     mode = GameMode.NEARBY_TWO_PLAYER,
                                     timeMinutes = message.timeMinutes,
@@ -486,6 +664,7 @@ class MainActivity : ComponentActivity() {
                                     gameViewModel.isGameOver.value &&
                                     gameViewModel.rematchRequested.value
                                 ) {
+                                    clearSessionAnalysis()
                                     gameViewModel.startNearbyRematch(
                                         newPlayerColor = message.guestColor,
                                         timeMinutes = message.timeMinutes,
@@ -589,12 +768,14 @@ class MainActivity : ComponentActivity() {
                                         stockfishEngine.stop()
                                         isEngineThinking = false
                                         gameViewModel.loadSavedGame(savedGame, replayOnly = true)
+                                        hydrateSavedGameAnalysis(savedGame)
                                         navController.navigate("game")
                                     },
                                     onResumeGame = { savedGame ->
                                         searchToken++
                                         stockfishEngine.stop()
                                         isEngineThinking = false
+                                        clearSessionAnalysis()
                                         gameViewModel.loadSavedGame(savedGame, replayOnly = false)
                                         navController.navigate("game")
                                         if (gameViewModel.gameMode.value == GameMode.ONE_PLAYER) {
@@ -605,6 +786,7 @@ class MainActivity : ComponentActivity() {
                                         searchToken++
                                         stockfishEngine.stop()
                                         isEngineThinking = false
+                                        clearSessionAnalysis()
                                         savedGamesRepository.saveGame(importedGame)
                                         gameViewModel.loadSavedGame(importedGame, replayOnly = true)
                                         navController.navigate("game")
@@ -662,6 +844,7 @@ class MainActivity : ComponentActivity() {
                                     onBack = { navController.popBackStack() },
                                     onStartGame = { timeMinutes, timeIncrementSeconds, playerColor, elo, pieceOrientation, allowHints, maxThinkTimeSeconds ->
                                         playMoveFeedback()
+                                        clearSessionAnalysis()
                                         val mode = if (is1PMode) GameMode.ONE_PLAYER else GameMode.TWO_PLAYER
                                         gameViewModel.startGame(
                                             mode = mode,
@@ -687,6 +870,7 @@ class MainActivity : ComponentActivity() {
                                     onBack = { navController.popBackStack() },
                                     onStartGame = { fen, playerColor, elo ->
                                         playMoveFeedback()
+                                        clearSessionAnalysis()
                                         gameViewModel.startGame(
                                             mode = GameMode.ONE_PLAYER,
                                             timeMinutes = 0,
@@ -719,13 +903,21 @@ class MainActivity : ComponentActivity() {
                                 val latestViewIndex by rememberUpdatedState(currentViewIndex)
                                 val latestEngineThinking by rememberUpdatedState(isEngineThinking)
 
-                                var evalCache by remember { mutableStateOf<Map<String, EngineEvaluation>>(emptyMap()) }
                                 var moveClassifications by remember { mutableStateOf<Map<Int, MoveClassification>>(emptyMap()) }
                                 var isEvaluatingReplay by remember { mutableStateOf(false) }
 
+                                val currentFens = gameViewModel.getAllFens()
+                                val currentInitialFen = currentFens.firstOrNull() ?: Constants.startStandardFENPosition
+                                val currentUciMoves = remember(moveHistory) {
+                                    moveHistory.map { NearbyProtocol.toUci(it) }
+                                }
+                                val hasCompletedAnalysis = completedAnalysisResult != null &&
+                                    completedAnalysisResult!!.request.initialFen == currentInitialFen &&
+                                    completedAnalysisResult!!.request.uciMoves == currentUciMoves
+
                                 val replayEvaluation = if (isAnalysisActive) {
-                                    evalCache[displayedBoardFen] ?: if (isPlayPositionSession && currentViewIndex > 0) {
-                                        evalCache[gameViewModel.getAllFens().getOrNull(currentViewIndex - 1)]
+                                    sharedEvalCache[displayedBoardFen] ?: if (isPlayPositionSession && currentViewIndex > 0) {
+                                        sharedEvalCache[currentFens.getOrNull(currentViewIndex - 1)]
                                     } else {
                                         null
                                     }
@@ -733,9 +925,11 @@ class MainActivity : ComponentActivity() {
                                     null
                                 }
 
-                                LaunchedEffect(isAnalysisActive, moveHistory, isEngineThinking) {
-                                    if (!isAnalysisActive) {
-                                        moveClassifications = emptyMap()
+                                LaunchedEffect(isAnalysisActive, moveHistory, isEngineThinking, isRunningGameAnalysis, completedAnalysisResult) {
+                                    if (!isAnalysisActive || isRunningGameAnalysis) {
+                                        if (!isAnalysisActive) {
+                                            moveClassifications = emptyMap()
+                                        }
                                         isEvaluatingReplay = false
                                         return@LaunchedEffect
                                     }
@@ -745,7 +939,7 @@ class MainActivity : ComponentActivity() {
                                     if (fens.isEmpty()) return@LaunchedEffect
 
                                     val initialFen = fens.firstOrNull()
-                                    val localCache = evalCache.toMutableMap()
+                                    val localCache = sharedEvalCache.toMutableMap()
                                     val localClassifications = mutableMapOf<Int, MoveClassification>()
                                     // Parse each FEN into a Board at most once, completely off the Main thread
                                     val parsedBoards = arrayOfNulls<com.github.bhlangonijr.chesslib.Board>(fens.size)
@@ -760,13 +954,12 @@ class MainActivity : ComponentActivity() {
                                         return loaded
                                     }
 
-                                    val uciMoves = withContext(Dispatchers.Default) {
+                                    val (uciMoves, bookPlyLimit) = withContext(Dispatchers.Default) {
                                         val ucis = movesSnapshot.map { NearbyProtocol.toUci(it) }
+                                        val bookLimit = OpeningBook.computeBookPlyLimit(initialFen, fens)
                                         // 1. Tag opening book moves & terminal positions off the UI thread
-                                        for (ply in 1..movesSnapshot.size) {
-                                            if (MoveClassifier.isOpeningBookMove(initialFen, ucis.take(ply))) {
-                                                localClassifications[ply] = MoveClassification.BOOK
-                                            }
+                                        for (ply in 1..bookLimit.coerceAtMost(movesSnapshot.size)) {
+                                            localClassifications[ply] = MoveClassification.BOOK
                                         }
                                         for (idx in fens.indices) {
                                             val fen = fens[idx]
@@ -783,16 +976,20 @@ class MainActivity : ComponentActivity() {
                                                 }
                                             }
                                         }
-                                        ucis
+                                        ucis to bookLimit
                                     }
 
                                     fun classifyPlyOnBackground(ply: Int) {
                                         if (ply !in 1..movesSnapshot.size) return
-                                        if (localClassifications[ply] == MoveClassification.BOOK) return
                                         val beforeFen = fens.getOrNull(ply - 1) ?: return
                                         val afterFen = fens.getOrNull(ply) ?: return
                                         val evalBefore = localCache[beforeFen] ?: return
                                         val evalAfter = localCache[afterFen] ?: return
+                                        val evalTwoPliesAgo = if (ply >= 2) {
+                                            fens.getOrNull(ply - 2)?.let { localCache[it] }
+                                        } else {
+                                            null
+                                        }
 
                                         val boardBefore = boardAt(ply - 1) ?: return
                                         val boardAfter = boardAt(ply) ?: return
@@ -804,7 +1001,9 @@ class MainActivity : ComponentActivity() {
                                             boardAfter = boardAfter,
                                             move = movesSnapshot[ply - 1],
                                             evalBefore = evalBefore,
-                                            evalAfter = evalAfter
+                                            evalAfter = evalAfter,
+                                            evalTwoPliesAgo = evalTwoPliesAgo,
+                                            isBookMoveOverride = ply <= bookPlyLimit
                                         )
                                         if (classification != null) {
                                             localClassifications[ply] = classification
@@ -819,7 +1018,7 @@ class MainActivity : ComponentActivity() {
                                             classifyPlyOnBackground(ply)
                                         }
                                     }
-                                    evalCache = localCache.toMap()
+                                    sharedEvalCache = localCache.toMap()
                                     moveClassifications = localClassifications.toMap()
 
                                     // 2. Priority-driven Stockfish analysis loop (viewed position first, then full game)
@@ -844,14 +1043,15 @@ class MainActivity : ComponentActivity() {
                                             } ?: break
 
                                             val fen = fens[nextIdx]
-                                            val eval = stockfishEngine.evaluatePosition(fen, maxThinkTimeMs = 160L)
+                                            val eval = stockfishEngine.evaluatePosition(fen, maxThinkTimeMs = 220L)
                                             if (eval != null) {
                                                 localCache[fen] = eval
                                                 withContext(Dispatchers.Default) {
                                                     classifyPlyOnBackground(nextIdx)
                                                     classifyPlyOnBackground(nextIdx + 1)
+                                                    classifyPlyOnBackground(nextIdx + 2)
                                                 }
-                                                evalCache = localCache.toMap()
+                                                sharedEvalCache = localCache.toMap()
                                                 moveClassifications = localClassifications.toMap()
                                             } else {
                                                 localCache[fen] = EngineEvaluation(whiteCentipawns = 0)
@@ -875,6 +1075,7 @@ class MainActivity : ComponentActivity() {
                                     replayEvaluation = replayEvaluation,
                                     isEvaluatingReplay = isEvaluatingReplay && replayEvaluation == null,
                                     moveClassifications = moveClassifications,
+                                    hasCompletedAnalysis = hasCompletedAnalysis,
                                     showCpuUsage = showCpuUsage,
                                     preMoveEnabled = preMoveEnabled,
                                     boardStyle = boardStyle,
@@ -894,9 +1095,16 @@ class MainActivity : ComponentActivity() {
                                                 // Returned seamlessly to the Analysis Viewer for this game
                                             }
                                             wasReplay -> {
-                                                navController.popBackStack()
+                                                clearSessionAnalysis()
+                                                val prevRoute = navController.previousBackStackEntry?.destination?.route
+                                                if (prevRoute == "saved_games") {
+                                                    navController.popBackStack()
+                                                } else {
+                                                    navController.popBackStack("main_menu", false)
+                                                }
                                             }
                                             else -> {
+                                                clearSessionAnalysis()
                                                 navController.popBackStack("main_menu", false)
                                             }
                                         }
@@ -932,7 +1140,7 @@ class MainActivity : ComponentActivity() {
                                         playMoveFeedback()
                                         val currentBoard = gameViewModel.displayedBoard.value
                                         val fen = currentBoard.fen
-                                        val cachedBestUci = evalCache[fen]?.bestMoveUci
+                                        val cachedBestUci = sharedEvalCache[fen]?.bestMoveUci
                                         if (cachedBestUci != null) {
                                             val move = NearbyProtocol.parseUciMove(cachedBestUci, currentBoard.sideToMove)
                                             if (move != null) {
@@ -944,7 +1152,7 @@ class MainActivity : ComponentActivity() {
                                                 try {
                                                     val eval = stockfishEngine.evaluatePosition(fen, maxThinkTimeMs = 350L)
                                                     if (eval != null) {
-                                                        evalCache = evalCache + (fen to eval)
+                                                        sharedEvalCache = sharedEvalCache + (fen to eval)
                                                         val bestUci = eval.bestMoveUci
                                                         if (bestUci != null && gameViewModel.displayedBoard.value.fen == fen) {
                                                             val move = NearbyProtocol.parseUciMove(bestUci, currentBoard.sideToMove)
@@ -957,6 +1165,23 @@ class MainActivity : ComponentActivity() {
                                                     isEngineThinking = false
                                                 }
                                             }
+                                        }
+                                    },
+                                    onAnalyzeGame = {
+                                        playMoveFeedback()
+                                        val loaded = gameViewModel.getLastLoadedSavedGame()
+                                        val persistedId = when {
+                                            gameViewModel.isReplayMode.value && loaded != null && savedGames.any { it.id == loaded.id } -> loaded.id
+                                            !gameViewModel.isReplayMode.value && lastSavedLiveGameId != null && savedGames.any { it.id == lastSavedLiveGameId } -> lastSavedLiveGameId
+                                            else -> null
+                                        }
+                                        val request = gameViewModel.buildAnalysisRequest(persistedSavedGameId = persistedId)
+                                        startGameAnalysis(request)
+                                    },
+                                    onBackToAnalysis = {
+                                        playMoveFeedback()
+                                        if (completedAnalysisResult != null) {
+                                            navController.navigate("game_analysis")
                                         }
                                     },
                                     onMoveMade = {
@@ -1026,6 +1251,7 @@ class MainActivity : ComponentActivity() {
                                         searchToken++
                                         stockfishEngine.stop()
                                         isEngineThinking = false
+                                        clearSessionAnalysis()
                                         gameViewModel.resetGame()
                                         triggerEngineMoveIfNeeded()
                                     },
@@ -1040,8 +1266,25 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onSaveGame = { title ->
                                         playMoveFeedback()
-                                        val snapshot = gameViewModel.createSavedGameSnapshot(title)
+                                        val baseSnapshot = gameViewModel.createSavedGameSnapshot(title)
+                                        val matchingAnalysis = completedAnalysisResult?.takeIf {
+                                            it.request.initialFen == baseSnapshot.initialFen &&
+                                                it.request.uciMoves == baseSnapshot.uciMoves
+                                        }
+                                        val snapshot = if (matchingAnalysis != null) {
+                                            baseSnapshot.copy(analysisData = GameAnalysisCodec.encode(matchingAnalysis))
+                                        } else {
+                                            baseSnapshot
+                                        }
                                         savedGamesRepository.saveGame(snapshot)
+                                        if (!gameViewModel.isReplayMode.value) {
+                                            lastSavedLiveGameId = snapshot.id
+                                        }
+                                        if (matchingAnalysis != null) {
+                                            completedAnalysisResult = matchingAnalysis.copy(
+                                                request = matchingAnalysis.request.copy(savedGameId = snapshot.id)
+                                            )
+                                        }
                                     },
                                     onExportPgn = {
                                         val title = gameViewModel.buildDefaultSaveTitle()
@@ -1090,6 +1333,7 @@ class MainActivity : ComponentActivity() {
                                                 timeIncrementSeconds = timeIncrementSeconds
                                             )
                                         )
+                                        clearSessionAnalysis()
                                         gameViewModel.startNearbyRematch(
                                             newPlayerColor = myNewColor,
                                             timeMinutes = timeMinutes,
@@ -1124,6 +1368,52 @@ class MainActivity : ComponentActivity() {
                                             }
                                             isEngineThinking = false
                                         }
+                                    }
+                                )
+                            }
+
+                            composable("game_analysis") {
+                                val savedIdForReview = completedAnalysisResult?.request?.savedGameId
+                                val canDeleteSavedAnalysis = savedIdForReview != null &&
+                                    savedGames.any { it.id == savedIdForReview }
+                                GameAnalysisScreen(
+                                    request = pendingAnalysisRequest,
+                                    result = completedAnalysisResult,
+                                    isAnalyzing = isRunningGameAnalysis,
+                                    analyzedPositions = analysisProgressDone,
+                                    totalPositions = analysisProgressTotal,
+                                    canDeleteSavedAnalysis = canDeleteSavedAnalysis,
+                                    onDeleteAnalysis = {
+                                        playMoveFeedback()
+                                        val existing = completedAnalysisResult ?: return@GameAnalysisScreen
+                                        val targetId = existing.request.savedGameId ?: return@GameAnalysisScreen
+                                        savedGamesRepository.updateSavedGameAnalysis(targetId, null)
+                                        gameViewModel.clearLastLoadedSavedGameAnalysis(targetId)
+                                        sharedEvalCache = sharedEvalCache - existing.fensByPly.toSet()
+                                        completedAnalysisResult = null
+                                        pendingAnalysisRequest = null
+                                        navController.popBackStack()
+                                    },
+                                    onReviewClick = {
+                                        playMoveFeedback()
+                                        val result = completedAnalysisResult ?: return@GameAnalysisScreen
+                                        sharedEvalCache = sharedEvalCache + result.toEvalCache()
+                                        gameViewModel.enterReplayViewerFromAnalysis(result)
+                                        if (!navController.popBackStack("game", false)) {
+                                            navController.navigate("game")
+                                        }
+                                    },
+                                    onCancelAnalysis = {
+                                        playMoveFeedback()
+                                        analysisJob?.cancel()
+                                        analysisJob = null
+                                        stockfishEngine.stop()
+                                        isRunningGameAnalysis = false
+                                        navController.popBackStack()
+                                    },
+                                    onBack = {
+                                        playMoveFeedback()
+                                        navController.popBackStack()
                                     }
                                 )
                             }

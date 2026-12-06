@@ -43,7 +43,8 @@ data class SavedGame(
     val blackPlayerName: String,
     val isImportedPgn: Boolean = false,
     val timeIncrementSeconds: Int = 0,
-    val playedDate: String? = null
+    val playedDate: String? = null,
+    val analysisData: String? = null
 ) {
     fun toStandardPgn(): String {
         val safeFen = if (initialFen.isNotBlank() &&
@@ -109,7 +110,8 @@ object SavedGamesCodec {
                 PipeCodec.escape(game.blackPlayerName),
                 if (game.isImportedPgn) "1" else "0",
                 game.timeIncrementSeconds.coerceIn(0, TimeControls.MAX_INCREMENT_SECONDS).toString(),
-                PipeCodec.escape(game.playedDate.orEmpty())
+                PipeCodec.escape(game.playedDate.orEmpty()),
+                PipeCodec.escape(game.analysisData.orEmpty())
             )
             sb.append(fields.joinToString("|")).append('\n')
         }
@@ -157,6 +159,9 @@ object SavedGamesCodec {
             val playedDate = parts.getOrNull(19)
                 ?.let { PipeCodec.unescape(it).trim() }
                 ?.takeIf { it.isNotEmpty() }
+            val analysisData = parts.getOrNull(20)
+                ?.let { PipeCodec.unescape(it).trim() }
+                ?.takeIf { it.isNotEmpty() }
 
             result.add(
                 SavedGame(
@@ -179,7 +184,8 @@ object SavedGamesCodec {
                     blackPlayerName = blackName,
                     isImportedPgn = isImportedPgn,
                     timeIncrementSeconds = timeIncrementSeconds,
-                    playedDate = playedDate
+                    playedDate = playedDate,
+                    analysisData = analysisData
                 )
             )
         }
@@ -227,6 +233,20 @@ class SavedGamesRepository(context: Context) {
         val updated = (_savedGames.value.filterNot { it.id == game.id } + game)
             .sortedByDescending { it.savedAtMs }
             .take(MAX_STORED_GAMES)
+        _savedGames.value = updated
+        ioScope.launch {
+            ioMutex.withLock {
+                persistBlocking(_savedGames.value)
+            }
+        }
+    }
+
+    fun updateSavedGameAnalysis(gameId: String, encodedAnalysis: String?) {
+        val current = _savedGames.value
+        val existing = current.firstOrNull { it.id == gameId } ?: return
+        val updated = current.map {
+            if (it.id == gameId) existing.copy(analysisData = encodedAnalysis) else it
+        }
         _savedGames.value = updated
         ioScope.launch {
             ioMutex.withLock {

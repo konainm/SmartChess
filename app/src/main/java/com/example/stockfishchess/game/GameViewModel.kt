@@ -673,8 +673,117 @@ class GameViewModel : ViewModel() {
         )
     }
 
-    fun loadSavedGame(savedGame: SavedGame, replayOnly: Boolean) {
-        val canResume = !savedGame.isImportedPgn &&
+    fun getLastLoadedSavedGame(): SavedGame? = lastLoadedSavedGame
+
+    fun clearLastLoadedSavedGameAnalysis(gameId: String) {
+        val loaded = lastLoadedSavedGame ?: return
+        if (loaded.id == gameId) {
+            lastLoadedSavedGame = loaded.copy(analysisData = null)
+        }
+    }
+
+    /**
+     * Builds an immutable [GameAnalysisRequest] for the current game (either a finished live game
+     * or a saved/imported game in Game Viewer). Only attaches [GameAnalysisRequest.savedGameId]
+     * when analyzing a game that is actually saved on the device.
+     */
+    fun buildAnalysisRequest(persistedSavedGameId: String? = null): GameAnalysisRequest {
+        val loaded = lastLoadedSavedGame
+        val initialFen = fens.firstOrNull() ?: lastCustomFen ?: Constants.startStandardFENPosition
+        val uciMoves = moves.map { NearbyProtocol.toUci(it) }
+
+        val (whiteName, blackName) = when {
+            _isReplayMode.value && loaded != null -> loaded.whitePlayerName to loaded.blackPlayerName
+            _gameMode.value == GameMode.ONE_PLAYER -> {
+                if (_playerSide.value == Side.WHITE) {
+                    "You (White)" to "Engine (Black)"
+                } else {
+                    "Engine (White)" to "You (Black)"
+                }
+            }
+            _gameMode.value == GameMode.NEARBY_TWO_PLAYER -> {
+                if (_playerSide.value == Side.WHITE) {
+                    "${_localPlayerName.value} (White)" to "${_opponentName.value} (Black)"
+                } else {
+                    "${_opponentName.value} (White)" to "${_localPlayerName.value} (Black)"
+                }
+            }
+            else -> "Player 1 (White)" to "Player 2 (Black)"
+        }
+
+        val isEngineGame = when {
+            _isReplayMode.value && loaded != null -> loaded.mode == GameMode.ONE_PLAYER && !loaded.isImportedPgn
+            else -> _gameMode.value == GameMode.ONE_PLAYER
+        }
+        val engineSide = if (isEngineGame) {
+            val humanSide = if (_isReplayMode.value && loaded != null) loaded.playerSide else _playerSide.value
+            humanSide.flip()
+        } else {
+            null
+        }
+        val engineElo = if (_isReplayMode.value && loaded != null) loaded.engineElo else _engineElo.value
+
+        return GameAnalysisRequest(
+            savedGameId = persistedSavedGameId,
+            title = if (_isReplayMode.value && loaded != null) loaded.title else buildDefaultSaveTitle(),
+            whiteName = whiteName,
+            blackName = blackName,
+            initialFen = initialFen,
+            uciMoves = uciMoves,
+            resultTag = if (_isReplayMode.value && loaded != null) loaded.resultTag else currentResultTag(),
+            statusSummary = if (_isGameOver.value && _gameOverMessage.value.isNotBlank()) {
+                _gameOverMessage.value
+            } else if (_isReplayMode.value && loaded != null) {
+                loaded.statusSummary
+            } else {
+                "${uciMoves.size} moves"
+            },
+            isEngineGame = isEngineGame,
+            engineSide = engineSide,
+            engineElo = engineElo
+        )
+    }
+
+    /**
+     * Opens the analyzed game inside the Game Viewer (replay mode) without writing anything to disk.
+     */
+    fun enterReplayViewerFromAnalysis(result: GameAnalysisResult) {
+        val loaded = lastLoadedSavedGame
+        if (_isReplayMode.value && loaded != null &&
+            (result.request.savedGameId == null || loaded.id == result.request.savedGameId)
+        ) {
+            navigateToMove(0)
+            return
+        }
+
+        val transientGame = SavedGame(
+            id = result.request.savedGameId ?: "transient-analysis",
+            title = result.request.title,
+            savedAtMs = System.currentTimeMillis(),
+            mode = if (result.request.isEngineGame) GameMode.ONE_PLAYER else GameMode.TWO_PLAYER,
+            playerSide = result.request.engineSide?.flip() ?: Side.WHITE,
+            engineElo = result.request.engineElo,
+            timeMinutes = lastTimeMinutes,
+            timeIncrementSeconds = lastTimeIncrementSeconds,
+            whiteTimeMs = timerManager.whiteTimeMs.value,
+            blackTimeMs = timerManager.blackTimeMs.value,
+            initialFen = result.request.initialFen,
+            uciMoves = result.request.uciMoves,
+            resultTag = result.request.resultTag.takeIf { it != "*" } ?: "1/2-1/2",
+            statusSummary = result.request.statusSummary,
+            allowHints = _allowHints.value,
+            pieceOrientation = _pieceOrientationIn2P.value,
+            whitePlayerName = result.request.whiteName,
+            blackPlayerName = result.request.blackName,
+            isImportedPgn = false
+        )
+        loadSavedGame(transientGame, replayOnly = true, allowResume = false)
+        navigateToMove(0)
+    }
+
+    fun loadSavedGame(savedGame: SavedGame, replayOnly: Boolean, allowResume: Boolean = true) {
+        val canResume = allowResume &&
+            !savedGame.isImportedPgn &&
             savedGame.mode != GameMode.NEARBY_TWO_PLAYER &&
             savedGame.resultTag == "*"
         val effectiveReplayOnly = replayOnly || !canResume

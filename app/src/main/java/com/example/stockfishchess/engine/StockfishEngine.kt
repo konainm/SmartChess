@@ -19,18 +19,43 @@ data class EngineEvaluation(
     val mateInMovesForWhite: Int? = null,
     val isTerminalWhiteWin: Boolean = false,
     val isTerminalBlackWin: Boolean = false,
-    val bestMoveUci: String? = null
+    val bestMoveUci: String? = null,
+    val secondWhiteCentipawns: Int? = null,
+    val secondMateInMovesForWhite: Int? = null
 ) {
+    /**
+     * Pure Expected Points (0.00 = guaranteed Black win, 0.50 = equal, 1.00 = guaranteed White win)
+     * using the standard logistic win-probability curve.
+     */
+    fun whiteExpectedPoints(): Double {
+        if (isTerminalWhiteWin) return 1.0
+        if (isTerminalBlackWin) return 0.0
+        if (mateInMovesForWhite != null) {
+            return if (mateInMovesForWhite >= 0) 1.0 else 0.0
+        }
+        val cp = (whiteCentipawns ?: 0).coerceIn(-3000, 3000)
+        return (1.0 / (1.0 + exp(-0.00368208 * cp))).coerceIn(0.0, 1.0)
+    }
+
+    /**
+     * Expected Points for the engine's 2nd-best move (from MultiPV=2), or `null` if unavailable
+     * (e.g., only 1 legal move or legacy single-PV cache entry).
+     */
+    fun secondWhiteExpectedPoints(): Double? {
+        if (secondMateInMovesForWhite != null) {
+            return if (secondMateInMovesForWhite >= 0) 1.0 else 0.0
+        }
+        val cp = secondWhiteCentipawns ?: return null
+        return (1.0 / (1.0 + exp(-0.00368208 * cp.coerceIn(-3000, 3000)))).coerceIn(0.0, 1.0)
+    }
+
     fun whiteAdvantageFraction(): Float {
         if (isTerminalWhiteWin) return 1f
         if (isTerminalBlackWin) return 0f
         if (mateInMovesForWhite != null) {
             return if (mateInMovesForWhite >= 0) 1f else 0f
         }
-        val cp = (whiteCentipawns ?: 0).coerceIn(-2000, 2000)
-        // Standard Lichess sigmoid mapping centipawns -> winning chances [0.04..0.96]
-        val winningChances = 2.0 / (1.0 + exp(-0.00368208 * cp)) - 1.0
-        return (0.5 + 0.5 * winningChances).toFloat().coerceIn(0.04f, 0.96f)
+        return whiteExpectedPoints().toFloat().coerceIn(0.04f, 0.96f)
     }
 
     fun isWhiteAhead(): Boolean {
@@ -62,26 +87,49 @@ data class EngineEvaluation(
             val segments = raw.split("|")
             val scoreSegment = segments.firstOrNull() ?: return null
             val bestMove = segments.getOrNull(1)?.trim()?.lowercase()?.takeIf { it.length in 4..5 }
+            val secondSegment = segments.getOrNull(2)?.trim().orEmpty()
             val parts = scoreSegment.split(":")
             if (parts.size != 2) return null
             val value = parts[1].toIntOrNull() ?: return null
             val sign = if (isBlackToMove) -1 else 1
+
+            var secondCp: Int? = null
+            var secondMate: Int? = null
+            if (secondSegment.isNotEmpty()) {
+                val secondParts = secondSegment.split(":")
+                if (secondParts.size == 2) {
+                    val secondVal = secondParts[1].toIntOrNull()
+                    if (secondVal != null) {
+                        when (secondParts[0]) {
+                            "cp" -> secondCp = secondVal * sign
+                            "mate" -> secondMate = if (secondVal == 0) (if (isBlackToMove) 1 else -1) else secondVal * sign
+                        }
+                    }
+                }
+            }
+
             return when (parts[0]) {
                 "cp" -> EngineEvaluation(
                     whiteCentipawns = value * sign,
-                    bestMoveUci = bestMove
+                    bestMoveUci = bestMove,
+                    secondWhiteCentipawns = secondCp,
+                    secondMateInMovesForWhite = secondMate
                 )
                 "mate" -> {
                     if (value == 0) {
                         EngineEvaluation(
                             isTerminalWhiteWin = isBlackToMove,
                             isTerminalBlackWin = !isBlackToMove,
-                            bestMoveUci = bestMove
+                            bestMoveUci = bestMove,
+                            secondWhiteCentipawns = secondCp,
+                            secondMateInMovesForWhite = secondMate
                         )
                     } else {
                         EngineEvaluation(
                             mateInMovesForWhite = value * sign,
-                            bestMoveUci = bestMove
+                            bestMoveUci = bestMove,
+                            secondWhiteCentipawns = secondCp,
+                            secondMateInMovesForWhite = secondMate
                         )
                     }
                 }

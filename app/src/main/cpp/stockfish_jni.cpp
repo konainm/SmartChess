@@ -53,10 +53,15 @@ bool g_hasLastScore = false;
 bool g_lastScoreIsMate = false;
 int g_lastScoreValue = 0;
 
-// Cached UCI strength options to skip redundant OptionsMap::setoption stream parsing
+bool g_hasSecondScore = false;
+bool g_secondScoreIsMate = false;
+int g_secondScoreValue = 0;
+
+// Cached UCI strength & MultiPV options to skip redundant OptionsMap::setoption stream parsing
 int g_cachedLimitStrength = -1;  // -1 unset, 0 false, 1 true
 int g_cachedSkillLevel = -1;
 int g_cachedUciElo = -1;
+int g_cachedMultiPV = -1;
 
 bool readJString(JNIEnv* env, jstring jstr, std::string& out) {
     if (jstr == nullptr) {
@@ -90,9 +95,35 @@ void recordScoreLocked(const Stockfish::Score& score) {
     });
 }
 
+void recordSecondScoreLocked(const Stockfish::Score& score) {
+    score.visit([](const auto& s) {
+        using T = std::decay_t<decltype(s)>;
+        if constexpr (std::is_same_v<T, Stockfish::Score::InternalUnits>) {
+            g_hasSecondScore = true;
+            g_secondScoreIsMate = false;
+            g_secondScoreValue = s.value;
+        } else if constexpr (std::is_same_v<T, Stockfish::Score::Mate>) {
+            g_hasSecondScore = true;
+            g_secondScoreIsMate = true;
+            g_secondScoreValue = (s.plies > 0) ? (s.plies + 1) / 2 : (s.plies - 1) / 2;
+        } else if constexpr (std::is_same_v<T, Stockfish::Score::Tablebase>) {
+            g_hasSecondScore = true;
+            g_secondScoreIsMate = false;
+            g_secondScoreValue = s.win ? 2000 : -2000;
+        }
+    });
+}
+
 void setEngineOption(Stockfish::Engine& engine, const std::string& name, const std::string& value) {
     std::istringstream iss("name " + name + " value " + value);
     engine.get_options().setoption(iss);
+}
+
+void applyMultiPV(Stockfish::Engine& engine, int multiPV) {
+    if (g_cachedMultiPV != multiPV) {
+        setEngineOption(engine, "MultiPV", std::to_string(multiPV));
+        g_cachedMultiPV = multiPV;
+    }
 }
 
 void applyStrengthOptions(Stockfish::Engine& engine, bool limitStrength, int skillLevel, int uciElo) {
@@ -189,6 +220,8 @@ Java_com_example_stockfishchess_engine_StockfishEngine_nativeInit(
         g_lastTimeMs = info.timeMs;
         if (info.multiPV <= 1) {
             recordScoreLocked(info.score);
+        } else if (info.multiPV == 2) {
+            recordSecondScoreLocked(info.score);
         }
     });
     newEngine->set_on_start([]() {});
@@ -200,6 +233,7 @@ Java_com_example_stockfishchess_engine_StockfishEngine_nativeInit(
     g_cachedLimitStrength = -1;
     g_cachedSkillLevel = -1;
     g_cachedUciElo = -1;
+    g_cachedMultiPV = -1;
 
     {
         std::lock_guard<std::mutex> ptrLock(g_ptrMutex);
@@ -252,6 +286,8 @@ Java_com_example_stockfishchess_engine_StockfishEngine_nativeGetBestMove(
         LOGE("Invalid FEN rejected by set_position");
         return nullptr;
     }
+
+    applyMultiPV(*engine, 1);
 
     int clampedElo = std::clamp(static_cast<int>(elo), 500, 3650);
 
@@ -347,6 +383,9 @@ Java_com_example_stockfishchess_engine_StockfishEngine_nativeEvaluatePosition(
         g_hasLastScore = false;
         g_lastScoreIsMate = false;
         g_lastScoreValue = 0;
+        g_hasSecondScore = false;
+        g_secondScoreIsMate = false;
+        g_secondScoreValue = 0;
     }
 
     auto posErr = engine->set_position(fen, {});
@@ -356,6 +395,7 @@ Java_com_example_stockfishchess_engine_StockfishEngine_nativeEvaluatePosition(
     }
 
     applyStrengthOptions(*engine, false, 20, -1);
+    applyMultiPV(*engine, 2);
 
     Stockfish::Search::LimitsType limits;
     limits.startTime = Stockfish::now();
@@ -375,8 +415,17 @@ Java_com_example_stockfishchess_engine_StockfishEngine_nativeEvaluatePosition(
             } else {
                 encoded = "cp:" + std::to_string(g_lastScoreValue);
             }
+            encoded += "|";
             if (!g_bestMove.empty() && g_bestMove != "(none)") {
-                encoded += "|" + g_bestMove;
+                encoded += g_bestMove;
+            }
+            if (g_hasSecondScore) {
+                encoded += "|";
+                if (g_secondScoreIsMate) {
+                    encoded += "mate:" + std::to_string(g_secondScoreValue);
+                } else {
+                    encoded += "cp:" + std::to_string(g_secondScoreValue);
+                }
             }
         }
     }
