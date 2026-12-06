@@ -372,7 +372,7 @@ private fun AmbientChessBackdrop(
                 .fillMaxSize()
                 .drawWithCache {
                     val squareSize = size.width / 8f
-                    val tileColor = if (isDark) Color(0x0B8CF0FF) else Color(0x0A2848A8)
+                    val tileColor = if (isDark) Color(0x0B8CF0FF) else Color(0x132848A8)
                     val rowCount = minOf((size.height / squareSize).toInt() + 1, 7)
                     val rowColors = Array(rowCount) { row ->
                         val fade = (1f - (row / 7f)).coerceIn(0f, 1f)
@@ -417,8 +417,8 @@ private fun AmbientChessBackdrop(
                             )
                         } else {
                             listOf(
-                                Color(0x2A3B82F6),
-                                Color(0x147C4DFF),
+                                Color(0x3D3B82F6),
+                                Color(0x1E6366F1),
                                 Color.Transparent
                             )
                         },
@@ -468,7 +468,7 @@ private fun HeroMedallion(
                 }
                 .clip(CircleShape)
                 .border(
-                    width = 1.dp,
+                    width = if (colors.isDark) 1.dp else 1.5.dp,
                     brush = haloBrush,
                     shape = CircleShape
                 )
@@ -489,78 +489,92 @@ private fun HomeActionGrid(
 ) {
     val colors = LocalAppColors.current
 
-    // 1. Featured Hero CTA: Play vs Stockfish Engine (solid continuous blue)
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
-            .background(colors.buttonPrimaryBg)
-            .border(
-                width = 1.5.dp,
-                color = colors.chipSelectedBorder.copy(alpha = if (colors.isDark) 0.7f else 0.35f),
-                shape = RoundedCornerShape(22.dp)
-            )
-            .clickable(onClick = on1PClick)
-            .padding(horizontal = 18.dp, vertical = 20.dp)
+    // 1. Featured Hero CTA: Play vs Stockfish Engine
+    val heroBrush = remember(colors) {
+        if (colors.isDark) {
+            Brush.horizontalGradient(listOf(colors.buttonPrimaryBg, colors.buttonPrimaryBg))
+        } else {
+            Brush.horizontalGradient(listOf(Color(0xFF1F3FA4), Color(0xFF2D59D6)))
+        }
+    }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        color = Color.Transparent,
+        shadowElevation = if (colors.isDark) 0.dp else 6.dp
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(22.dp))
+                .background(heroBrush)
+                .border(
+                    width = 1.5.dp,
+                    color = if (colors.isDark) colors.chipSelectedBorder.copy(alpha = 0.7f) else Color(0x6693C5FD),
+                    shape = RoundedCornerShape(22.dp)
+                )
+                .clickable(onClick = on1PClick)
+                .padding(horizontal = 18.dp, vertical = 20.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(50.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0x28FFFFFF))
-                    .border(1.dp, Color(0x44FFFFFF), RoundedCornerShape(14.dp)),
-                contentAlignment = Alignment.Center
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Image(
-                    painter = painterResource(id = R.drawable.piece_wk),
-                    contentDescription = "Play vs Engine",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.size(36.dp)
-                )
-            }
+                Box(
+                    modifier = Modifier
+                        .size(50.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0x28FFFFFF))
+                        .border(1.dp, Color(0x44FFFFFF), RoundedCornerShape(14.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.piece_wk),
+                        contentDescription = "Play vs Engine",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.size(36.dp)
+                    )
+                }
 
-            Spacer(modifier = Modifier.width(14.dp))
+                Spacer(modifier = Modifier.width(14.dp))
 
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Play vs Engine",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    fontSize = 18.sp
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = "500 to 3650 ELO",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFFDCEBFF)
-                )
-            }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Play vs Engine",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        fontSize = 18.sp
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "500 to 3650 ELO",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFDCEBFF)
+                    )
+                }
 
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(Color(0x26FFFFFF)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = ChevronRightIcon,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(20.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x26FFFFFF)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = ChevronRightIcon,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
     }
 
     Spacer(modifier = Modifier.height(12.dp))
 
-    val modeBadgeBg = if (colors.isDark) Color(0x284EE2FF) else Color(0x1F1A56DB)
+    val modeBadgeBg = if (colors.isDark) Color(0x284EE2FF) else Color(0x241D4ED8)
     val modeBadgeText = colors.accent
 
     // 2. Bento Row 1: Multiplayer Modes
@@ -694,8 +708,9 @@ private fun HomeActionGrid(
             .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onSettingsClick),
         shape = RoundedCornerShape(18.dp),
-        color = colors.cardBg.copy(alpha = if (colors.isDark) 0.90f else 0.96f),
-        border = BorderStroke(1.dp, colors.cardBorder)
+        color = colors.cardBg.copy(alpha = if (colors.isDark) 0.90f else 1f),
+        border = BorderStroke(1.dp, colors.cardBorder),
+        shadowElevation = if (colors.isDark) 0.dp else 4.dp
     ) {
         Row(
             modifier = Modifier
@@ -766,8 +781,9 @@ private fun BentoModeTile(
             .clip(RoundedCornerShape(20.dp))
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(20.dp),
-        color = colors.cardBg.copy(alpha = if (colors.isDark) 0.90f else 0.96f),
-        border = BorderStroke(1.dp, colors.cardBorder)
+        color = colors.cardBg.copy(alpha = if (colors.isDark) 0.90f else 1f),
+        border = BorderStroke(1.dp, colors.cardBorder),
+        shadowElevation = if (colors.isDark) 0.dp else 4.dp
     ) {
         Column(
             modifier = Modifier

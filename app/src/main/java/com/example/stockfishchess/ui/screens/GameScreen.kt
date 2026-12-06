@@ -2440,6 +2440,7 @@ private fun MoveHistoryCard(
         modifier = modifier,
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = colors.cardBg),
+        elevation = CardDefaults.cardElevation(defaultElevation = colors.cardElevation),
         border = BorderStroke(1.dp, colors.cardBorder)
     ) {
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 10.dp)) {
@@ -2691,6 +2692,7 @@ fun TimerView(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = colors.cardBg),
+        elevation = CardDefaults.cardElevation(defaultElevation = colors.cardElevation),
         border = BorderStroke(
             width = if (isActive) 1.5.dp else 1.dp,
             color = if (isActive) colors.activeCardBorder else colors.cardBorder

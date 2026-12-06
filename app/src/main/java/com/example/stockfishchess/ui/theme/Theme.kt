@@ -10,6 +10,8 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 
 @Immutable
 data class AppColors(
@@ -40,6 +42,7 @@ data class AppColors(
     val moveHighlightBg: Color
 ) {
     val backgroundBrush: Brush = Brush.verticalGradient(colors = listOf(bgTop, bgMid, bgBottom))
+    val cardElevation: Dp = if (isDark) 0.dp else 3.dp
 }
 
 val AppDarkColors = AppColors(
@@ -72,30 +75,30 @@ val AppDarkColors = AppColors(
 
 val AppLightColors = AppColors(
     isDark = false,
-    bgTop = Color(0xFFF3F6FF),
-    bgMid = Color(0xFFE5EDFE),
-    bgBottom = Color(0xFFEEF3FD),
+    bgTop = Color(0xFFE6EEFD),
+    bgMid = Color(0xFFD8E4FC),
+    bgBottom = Color(0xFFECF2FE),
     cardBg = Color(0xFFFFFFFF),
-    cardBorder = Color(0x332848A8),
-    activeCardBorder = Color(0xFF1A56DB),
-    chipUnselectedBg = Color(0xFFF0F4FC),
-    chipUnselectedBorder = Color(0x332848A8),
+    cardBorder = Color(0x472848A8),
+    activeCardBorder = Color(0xFF1D4ED8),
+    chipUnselectedBg = Color(0xFFE9F0FD),
+    chipUnselectedBorder = Color(0x442848A8),
     chipSelectedBg = Color(0xFF2848A8),
     chipSelectedBorder = Color(0xFF1E3A8A),
     buttonPrimaryBg = Color(0xFF2848A8),
-    buttonDisabledBg = Color(0xFFDDE5F7),
-    buttonDisabledText = Color(0x884A5E8A),
-    textPrimary = Color(0xFF0B1538),
-    textSecondary = Color(0xFF4A5E8A),
-    textBody = Color(0xFF253B6B),
-    accent = Color(0xFF1A56DB),
-    boardBorder = Color(0x552848A8),
-    progressTrack = Color(0xFFD8E2FA),
+    buttonDisabledBg = Color(0xFFD6E0F5),
+    buttonDisabledText = Color(0x9933476E),
+    textPrimary = Color(0xFF0A1433),
+    textSecondary = Color(0xFF33476E),
+    textBody = Color(0xFF1A2D57),
+    accent = Color(0xFF1D4ED8),
+    boardBorder = Color(0x702848A8),
+    progressTrack = Color(0xFFD0DDF7),
     progressActive = Color(0xFF2848A8),
     progressHigh = Color(0xFF0284C7),
-    divider = Color(0x222848A8),
+    divider = Color(0x2E2848A8),
     dialogBg = Color(0xFFFFFFFF),
-    moveHighlightBg = Color(0xFFD9E6FF)
+    moveHighlightBg = Color(0xFFCDE0FF)
 )
 
 val LocalAppColors = staticCompositionLocalOf { AppDarkColors }

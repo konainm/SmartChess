@@ -46,9 +46,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.text.font.FontWeight
@@ -259,7 +263,7 @@ fun GameAnalysisScreen(
                         classificationsByPly = result.classificationsByPly,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(86.dp)
+                            .height(94.dp)
                     )
 
                     Spacer(modifier = Modifier.height(16.dp))
@@ -269,6 +273,7 @@ fun GameAnalysisScreen(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(18.dp),
                         colors = CardDefaults.cardColors(containerColor = colors.cardBg),
+                        elevation = CardDefaults.cardElevation(defaultElevation = colors.cardElevation),
                         border = BorderStroke(1.dp, colors.cardBorder)
                     ) {
                         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
@@ -347,6 +352,7 @@ fun GameAnalysisScreen(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(18.dp),
                         colors = CardDefaults.cardColors(containerColor = colors.cardBg),
+                        elevation = CardDefaults.cardElevation(defaultElevation = colors.cardElevation),
                         border = BorderStroke(1.dp, colors.cardBorder)
                     ) {
                         Column(
@@ -364,12 +370,21 @@ fun GameAnalysisScreen(
                             MoveClassification.entries.forEach { classification ->
                                 val whiteCount = result.whiteCounts[classification] ?: 0
                                 val blackCount = result.blackCounts[classification] ?: 0
-                                val badgeColor = Color(classification.badgeColorHex)
-                                // Ensure high contrast on light theme for lighter badge colors (e.g., yellow Mistake)
-                                val countColor = if (!colors.isDark && classification == MoveClassification.MISTAKE) {
-                                    Color(0xFFB47B00)
+                                // High-contrast theme-aware ink colors (WCAG AA/AAA on both white and dark cards)
+                                val countColor = if (colors.isDark) {
+                                    when (classification) {
+                                        MoveClassification.BLUNDER -> Color(0xFFEF4444)
+                                        else -> Color(classification.badgeColorHex)
+                                    }
                                 } else {
-                                    badgeColor
+                                    when (classification) {
+                                        MoveClassification.BRILLIANT -> Color(0xFF0A8569)
+                                        MoveClassification.GREAT -> Color(0xFF1D5FD6)
+                                        MoveClassification.BEST -> Color(0xFF2B7A1E)
+                                        MoveClassification.BOOK -> Color(0xFF8F541B)
+                                        MoveClassification.MISTAKE -> Color(0xFFB36B00)
+                                        MoveClassification.BLUNDER -> Color(0xFFC41E1A)
+                                    }
                                 }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -471,6 +486,7 @@ private fun AnalysisProcessingView(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(22.dp),
             colors = CardDefaults.cardColors(containerColor = colors.cardBg),
+            elevation = CardDefaults.cardElevation(defaultElevation = colors.cardElevation),
             border = BorderStroke(1.dp, colors.cardBorder)
         ) {
             Column(
@@ -543,12 +559,16 @@ private fun SideScorePill(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalAppColors.current
-    val bgColor = if (isWhiteSide) Color(0xFFF3F6FC) else Color(0xFF333947)
-    val textColor = if (isWhiteSide) Color(0xFF141B2D) else Color(0xFFF8FAFC)
-    val borderColor = if (isWhiteSide) {
-        if (colors.isDark) Color(0x55FFFFFF) else Color(0xFFCBD5E1)
+    val bgColor = if (isWhiteSide) {
+        if (colors.isDark) Color(0xFFF3F6FC) else Color(0xFFEAF0FB)
     } else {
-        if (colors.isDark) Color(0x44FFFFFF) else Color(0xFF1F2937)
+        if (colors.isDark) Color(0xFF2D3548) else Color(0xFF1E293B)
+    }
+    val textColor = if (isWhiteSide) Color(0xFF0F172A) else Color(0xFFF8FAFC)
+    val borderColor = if (isWhiteSide) {
+        if (colors.isDark) Color(0x55FFFFFF) else Color(0xFF94A3B8)
+    } else {
+        if (colors.isDark) Color(0x44FFFFFF) else Color(0xFF0F172A)
     }
 
     Surface(
@@ -581,14 +601,39 @@ private fun EvaluationHistoryGraph(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalAppColors.current
+    val isDark = colors.isDark
 
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFF262B38))
-            .border(1.dp, colors.cardBorder, RoundedCornerShape(14.dp))
+    val blackRegionBrush = remember(isDark) {
+        if (isDark) {
+            Brush.verticalGradient(listOf(Color(0xFF131B33), Color(0xFF202B48)))
+        } else {
+            Brush.verticalGradient(listOf(Color(0xFF1A253D), Color(0xFF2C3D5E)))
+        }
+    }
+    val whiteRegionBrush = remember(isDark) {
+        if (isDark) {
+            Brush.verticalGradient(listOf(Color(0xFFF3F6FC), Color(0xFFDCE7FA)))
+        } else {
+            Brush.verticalGradient(listOf(Color(0xFFFFFFFF), Color(0xFFEAF1FF)))
+        }
+    }
+    val curveStrokeColor = if (isDark) Color(0xFF7DD3FC) else Color(0xFF1D4ED8)
+    val frameBorderColor = if (isDark) colors.cardBorder else Color(0xFF8FA3C8)
+    val dotHaloColor = if (isDark) Color(0xFF0F172A) else Color.White
+
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        color = Color.Transparent,
+        shadowElevation = if (isDark) 0.dp else 4.dp,
+        border = BorderStroke(1.25.dp, frameBorderColor)
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(RoundedCornerShape(16.dp))
+                .background(blackRegionBrush)
+        ) {
             val w = size.width
             val h = size.height
             if (evalByPly.isEmpty() || w <= 0f || h <= 0f) return@Canvas
@@ -596,41 +641,77 @@ private fun EvaluationHistoryGraph(
             val count = evalByPly.size
             val denom = (count - 1).coerceAtLeast(1).toFloat()
 
-            // White advantage area filled from bottom up to curve
-            val whitePath = Path().apply {
-                moveTo(0f, h)
-                for (i in evalByPly.indices) {
-                    val x = if (count == 1) w else (i / denom) * w
-                    val frac = evalByPly[i].whiteAdvantageFraction().coerceIn(0.03f, 0.97f)
-                    val y = h * (1f - frac)
-                    if (i == 0) {
-                        lineTo(0f, y)
-                        if (count == 1) lineTo(w, y)
-                    } else {
-                        lineTo(x, y)
-                    }
-                }
-                lineTo(w, h)
-                close()
-            }
-            drawPath(path = whitePath, color = Color(0xFFF3F6FC))
+            // White advantage area filled from bottom up to evaluation curve
+            val whiteAreaPath = Path()
+            val curvePath = Path()
 
-            // 0.0 equal midline
+            whiteAreaPath.moveTo(0f, h)
+            for (i in evalByPly.indices) {
+                val x = if (count == 1) w else (i / denom) * w
+                val frac = evalByPly[i].whiteAdvantageFraction().coerceIn(0.04f, 0.96f)
+                val y = h * (1f - frac)
+                if (i == 0) {
+                    whiteAreaPath.lineTo(0f, y)
+                    curvePath.moveTo(0f, y)
+                    if (count == 1) {
+                        whiteAreaPath.lineTo(w, y)
+                        curvePath.lineTo(w, y)
+                    }
+                } else {
+                    whiteAreaPath.lineTo(x, y)
+                    curvePath.lineTo(x, y)
+                }
+            }
+            whiteAreaPath.lineTo(w, h)
+            whiteAreaPath.close()
+
+            drawPath(path = whiteAreaPath, brush = whiteRegionBrush)
+
+            // Subtle quarter guide lines & 0.0 equal midline
             drawLine(
-                color = Color(0x558899BB),
+                color = Color(0x2864748B),
+                start = Offset(0f, h * 0.25f),
+                end = Offset(w, h * 0.25f),
+                strokeWidth = 0.75.dp.toPx()
+            )
+            drawLine(
+                color = Color(0x2864748B),
+                start = Offset(0f, h * 0.75f),
+                end = Offset(w, h * 0.75f),
+                strokeWidth = 0.75.dp.toPx()
+            )
+            drawLine(
+                color = if (isDark) Color(0x668899BB) else Color(0x7764748B),
                 start = Offset(0f, h * 0.5f),
                 end = Offset(w, h * 0.5f),
-                strokeWidth = 1.2.dp.toPx()
+                strokeWidth = 1.25.dp.toPx()
             )
 
-            // Colored dots for notable moves (Brilliant, Great, Mistake, Blunder)
+            // Crisp advantage curve stroke along the boundary
+            drawPath(
+                path = curvePath,
+                color = curveStrokeColor,
+                style = Stroke(
+                    width = if (isDark) 1.5.dp.toPx() else 1.8.dp.toPx(),
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round
+                )
+            )
+
+            // Ringed colored dots for notable moves (Brilliant, Great, Mistake, Blunder)
+            val haloRadius = 4.4.dp.toPx()
             val dotRadius = 3.2.dp.toPx()
             for ((ply, cls) in classificationsByPly) {
                 if (cls == MoveClassification.BEST || cls == MoveClassification.BOOK) continue
                 val eval = evalByPly.getOrNull(ply) ?: continue
-                val x = ((ply / denom) * w).coerceIn(dotRadius, w - dotRadius)
-                val frac = eval.whiteAdvantageFraction().coerceIn(0.05f, 0.95f)
-                val y = (h * (1f - frac)).coerceIn(dotRadius, h - dotRadius)
+                val x = ((ply / denom) * w).coerceIn(haloRadius, w - haloRadius)
+                val frac = eval.whiteAdvantageFraction().coerceIn(0.06f, 0.94f)
+                val y = (h * (1f - frac)).coerceIn(haloRadius, h - haloRadius)
+                drawCircle(
+                    color = dotHaloColor,
+                    radius = haloRadius,
+                    center = Offset(x, y)
+                )
                 drawCircle(
                     color = Color(cls.badgeColorHex),
                     radius = dotRadius,

@@ -120,6 +120,7 @@ fun SettingsScreen(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = colors.cardBg),
+                elevation = CardDefaults.cardElevation(defaultElevation = colors.cardElevation),
                 border = BorderStroke(1.dp, colors.cardBorder)
             ) {
                 Column(modifier = Modifier.padding(20.dp)) {
@@ -182,6 +183,7 @@ fun SettingsScreen(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = colors.cardBg),
+                elevation = CardDefaults.cardElevation(defaultElevation = colors.cardElevation),
                 border = BorderStroke(1.dp, colors.cardBorder)
             ) {
                 Column(modifier = Modifier.padding(20.dp)) {
@@ -269,6 +271,7 @@ fun SettingsScreen(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = colors.cardBg),
+                elevation = CardDefaults.cardElevation(defaultElevation = colors.cardElevation),
                 border = BorderStroke(1.dp, colors.cardBorder)
             ) {
                 Column(modifier = Modifier.padding(20.dp)) {

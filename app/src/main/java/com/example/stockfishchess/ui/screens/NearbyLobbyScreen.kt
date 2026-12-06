@@ -191,6 +191,7 @@ fun NearbyLobbyScreen(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(20.dp),
                     colors = CardDefaults.cardColors(containerColor = colors.cardBg),
+        elevation = CardDefaults.cardElevation(defaultElevation = colors.cardElevation),
                     border = BorderStroke(1.5.dp, colors.activeCardBorder)
                 ) {
                     Column(modifier = Modifier.padding(20.dp)) {
@@ -297,6 +298,7 @@ fun NearbyLobbyScreen(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = colors.cardBg),
+        elevation = CardDefaults.cardElevation(defaultElevation = colors.cardElevation),
                 border = BorderStroke(1.dp, colors.cardBorder)
             ) {
                 Column(modifier = Modifier.padding(20.dp)) {
@@ -519,6 +521,7 @@ fun NearbyLobbyScreen(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(20.dp),
                             colors = CardDefaults.cardColors(containerColor = colors.cardBg),
+        elevation = CardDefaults.cardElevation(defaultElevation = colors.cardElevation),
                             border = BorderStroke(1.dp, colors.cardBorder)
                         ) {
                             Column(modifier = Modifier.padding(20.dp)) {
@@ -721,6 +724,7 @@ private fun HostConfigSection(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = colors.cardBg),
+        elevation = CardDefaults.cardElevation(defaultElevation = colors.cardElevation),
         border = BorderStroke(1.dp, colors.cardBorder)
     ) {
         Column(modifier = Modifier.padding(20.dp)) {
@@ -747,6 +751,7 @@ private fun HostConfigSection(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = colors.cardBg),
+        elevation = CardDefaults.cardElevation(defaultElevation = colors.cardElevation),
         border = BorderStroke(1.dp, colors.cardBorder)
     ) {
         Column(modifier = Modifier.padding(20.dp)) {
@@ -827,6 +832,7 @@ private fun HostConfigSection(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = colors.cardBg),
+        elevation = CardDefaults.cardElevation(defaultElevation = colors.cardElevation),
         border = BorderStroke(1.dp, colors.cardBorder)
     ) {
         Column(modifier = Modifier.padding(20.dp)) {
@@ -883,6 +889,7 @@ private fun WaitingStatusCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = colors.cardBg),
+        elevation = CardDefaults.cardElevation(defaultElevation = colors.cardElevation),
         border = BorderStroke(1.5.dp, colors.activeCardBorder)
     ) {
         Row(
@@ -925,6 +932,7 @@ private fun DiscoveredHostsCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = colors.cardBg),
+        elevation = CardDefaults.cardElevation(defaultElevation = colors.cardElevation),
         border = BorderStroke(1.dp, colors.cardBorder)
     ) {
         Column(modifier = Modifier.padding(20.dp)) {
