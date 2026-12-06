@@ -546,12 +546,6 @@ private fun HomeActionGrid(
                         color = Color.White,
                         fontSize = 18.sp
                     )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = "500 to 3650 ELO",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFFDCEBFF)
-                    )
                 }
 
                 Box(
