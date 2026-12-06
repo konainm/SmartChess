@@ -20,6 +20,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.stockfishchess.game.MoveClassification
+import com.example.stockfishchess.ui.theme.LocalAppColors
 
 private val StarBadgeIcon: ImageVector by lazy {
     ImageVector.Builder(
@@ -155,9 +156,17 @@ private val MissCrossBadgeIcon: ImageVector by lazy {
 fun MoveClassificationBadge(
     classification: MoveClassification,
     size: Dp,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onBoardSquare: Boolean = false
 ) {
-    val badgeColor = Color(classification.badgeColorHex)
+    val isDark = LocalAppColors.current.isDark
+    val badgeColor = Color(classification.resolvedBadgeColorHex(isDark))
+    val contentColor = Color(classification.badgeContentColorHex)
+    val borderColor = when {
+        onBoardSquare -> Color(0xF5FFFFFF)
+        isDark -> Color(0xEEFFFFFF)
+        else -> Color(0x380F172A)
+    }
     val borderWidth = if (size >= 20.dp) 1.3.dp else 1.dp
     val density = LocalDensity.current
 
@@ -166,7 +175,7 @@ fun MoveClassificationBadge(
             .size(size)
             .clip(CircleShape)
             .background(badgeColor)
-            .border(borderWidth, Color.White, CircleShape),
+            .border(borderWidth, borderColor, CircleShape),
         contentAlignment = Alignment.Center
     ) {
         when (classification) {
@@ -174,7 +183,7 @@ fun MoveClassificationBadge(
                 Icon(
                     imageVector = StarBadgeIcon,
                     contentDescription = classification.label,
-                    tint = Color.White,
+                    tint = contentColor,
                     modifier = Modifier.size(size * 0.64f)
                 )
             }
@@ -183,7 +192,7 @@ fun MoveClassificationBadge(
                 Icon(
                     imageVector = ThumbsUpBadgeIcon,
                     contentDescription = classification.label,
-                    tint = Color.White,
+                    tint = contentColor,
                     modifier = Modifier.size(size * 0.58f)
                 )
             }
@@ -192,7 +201,7 @@ fun MoveClassificationBadge(
                 Icon(
                     imageVector = CheckBadgeIcon,
                     contentDescription = classification.label,
-                    tint = Color.White,
+                    tint = contentColor,
                     modifier = Modifier.size(size * 0.64f)
                 )
             }
@@ -201,7 +210,7 @@ fun MoveClassificationBadge(
                 Icon(
                     imageVector = BookBadgeIcon,
                     contentDescription = classification.label,
-                    tint = Color.White,
+                    tint = contentColor,
                     modifier = Modifier.size(size * 0.62f)
                 )
             }
@@ -210,7 +219,7 @@ fun MoveClassificationBadge(
                 Icon(
                     imageVector = MissCrossBadgeIcon,
                     contentDescription = classification.label,
-                    tint = Color.White,
+                    tint = contentColor,
                     modifier = Modifier.size(size * 0.60f)
                 )
             }
@@ -220,7 +229,7 @@ fun MoveClassificationBadge(
                 val fontSizeSp = with(density) { (size * fontScaleFactor).toSp() }
                 Text(
                     text = classification.symbol,
-                    color = Color.White,
+                    color = contentColor,
                     fontSize = fontSizeSp,
                     lineHeight = fontSizeSp,
                     fontWeight = FontWeight.Black,

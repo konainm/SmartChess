@@ -280,14 +280,14 @@ fun SavedGamesScreen(
                                         )
                                         Surface(
                                             shape = RoundedCornerShape(8.dp),
-                                            color = if (colors.isDark) Color(0x284EE2FF) else Color(0x1F1A56DB)
+                                            color = if (colors.isDark) Color(0xFF1A3056) else Color(0xFFDCE8FF)
                                         ) {
                                             Text(
                                                 text = modeBadge,
                                                 fontSize = 10.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 letterSpacing = 0.6.sp,
-                                                color = colors.accent,
+                                                color = if (colors.isDark) Color(0xFF8CF0FF) else Color(0xFF183B9C),
                                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                                             )
                                         }
@@ -309,14 +309,14 @@ fun SavedGamesScreen(
                                         )
                                         Surface(
                                             shape = RoundedCornerShape(8.dp),
-                                            color = if (colors.isDark) Color(0x284EE2FF) else Color(0x1F1A56DB)
+                                            color = if (colors.isDark) Color(0xFF1A3056) else Color(0xFFDCE8FF)
                                         ) {
                                             Text(
                                                 text = modeBadge,
                                                 fontSize = 10.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 letterSpacing = 0.6.sp,
-                                                color = colors.accent,
+                                                color = if (colors.isDark) Color(0xFF8CF0FF) else Color(0xFF183B9C),
                                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                                             )
                                         }

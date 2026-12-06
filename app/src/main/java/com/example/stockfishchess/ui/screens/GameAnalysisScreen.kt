@@ -465,30 +465,8 @@ fun GameAnalysisScreen(
                             MoveClassification.entries.forEach { classification ->
                                 val whiteCount = result.whiteCounts[classification] ?: 0
                                 val blackCount = result.blackCounts[classification] ?: 0
-                                // High-contrast theme-aware ink colors (WCAG AA/AAA on both white and dark cards)
-                                val countColor = if (colors.isDark) {
-                                    when (classification) {
-                                        MoveClassification.GREAT -> Color(0xFF5FA8FF)
-                                        MoveClassification.GOOD -> Color(0xFF96BA84)
-                                        MoveClassification.MISTAKE -> Color(0xFFF09638)
-                                        MoveClassification.MISS -> Color(0xFFFF7568)
-                                        MoveClassification.BLUNDER -> Color(0xFFEF4444)
-                                        else -> Color(classification.badgeColorHex)
-                                    }
-                                } else {
-                                    when (classification) {
-                                        MoveClassification.BRILLIANT -> Color(0xFF0A8569)
-                                        MoveClassification.GREAT -> Color(0xFF1D5FD6)
-                                        MoveClassification.BEST -> Color(0xFF2B7A1E)
-                                        MoveClassification.EXCELLENT -> Color(0xFF358221)
-                                        MoveClassification.GOOD -> Color(0xFF4A7337)
-                                        MoveClassification.BOOK -> Color(0xFF8F541B)
-                                        MoveClassification.INACCURACY -> Color(0xFFAD7D00)
-                                        MoveClassification.MISTAKE -> Color(0xFFC25E00)
-                                        MoveClassification.MISS -> Color(0xFFD14334)
-                                        MoveClassification.BLUNDER -> Color(0xFFC41E1A)
-                                    }
-                                }
+                                // WCAG AA/AAA theme-aware ink colors verified on both Light and Dark cards
+                                val countColor = Color(classification.resolvedInkColorHex(colors.isDark))
                                 val whiteFirstPly = remember(result, classification) {
                                     result.firstPlyFor(Side.WHITE, classification)
                                 }
@@ -857,7 +835,7 @@ private fun EvaluationHistoryGraph(
                     center = Offset(x, y)
                 )
                 drawCircle(
-                    color = Color(cls.badgeColorHex),
+                    color = Color(cls.resolvedBadgeColorHex(isDark)),
                     radius = dotRadius,
                     center = Offset(x, y)
                 )

@@ -578,8 +578,8 @@ private fun HomeActionGrid(
 
     Spacer(modifier = Modifier.height(12.dp))
 
-    val modeBadgeBg = if (colors.isDark) Color(0x284EE2FF) else Color(0x241D4ED8)
-    val modeBadgeText = colors.accent
+    val modeBadgeBg = if (colors.isDark) Color(0xFF1A3056) else Color(0xFFDCE8FF)
+    val modeBadgeText = if (colors.isDark) Color(0xFF8CF0FF) else Color(0xFF183B9C)
 
     // 2. Bento Row 1: Multiplayer Modes
     val nearbyIcon: @Composable () -> Unit = {

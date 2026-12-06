@@ -17,18 +17,108 @@ import java.nio.charset.StandardCharsets
 enum class MoveClassification(
     val label: String,
     val symbol: String,
-    val badgeColorHex: Long
+    val badgeColorHex: Long,
+    val lightBadgeColorHex: Long,
+    val badgeContentColorHex: Long,
+    val darkInkColorHex: Long,
+    val lightInkColorHex: Long
 ) {
-    BRILLIANT("Brilliant", "!!", 0xFF1AC9A0),
-    GREAT("Great Move", "!", 0xFF3B92F6),
-    BEST("Best Move", "★", 0xFF6BC33E),
-    EXCELLENT("Excellent", "👍", 0xFF79C447),
-    GOOD("Good", "✓", 0xFF88AB75),
-    BOOK("Book Move", "📖", 0xFFC98C4B),
-    INACCURACY("Inaccuracy", "?!", 0xFFF2C230),
-    MISTAKE("Mistake", "?", 0xFFE68A2E),
-    MISS("Miss", "✕", 0xFFEB6559),
-    BLUNDER("Blunder", "??", 0xFFCC2D26)
+    BRILLIANT(
+        label = "Brilliant",
+        symbol = "!!",
+        badgeColorHex = 0xFF0B846E,
+        lightBadgeColorHex = 0xFF0A7B66,
+        badgeContentColorHex = 0xFFFFFFFF,
+        darkInkColorHex = 0xFF2DD4BF,
+        lightInkColorHex = 0xFF096D5A
+    ),
+    GREAT(
+        label = "Great Move",
+        symbol = "!",
+        badgeColorHex = 0xFF2563EB,
+        lightBadgeColorHex = 0xFF1D4ED8,
+        badgeContentColorHex = 0xFFFFFFFF,
+        darkInkColorHex = 0xFF60A5FA,
+        lightInkColorHex = 0xFF1D4ED8
+    ),
+    BEST(
+        label = "Best Move",
+        symbol = "★",
+        badgeColorHex = 0xFF318220,
+        lightBadgeColorHex = 0xFF2A731B,
+        badgeContentColorHex = 0xFFFFFFFF,
+        darkInkColorHex = 0xFF6EE056,
+        lightInkColorHex = 0xFF236916
+    ),
+    EXCELLENT(
+        label = "Excellent",
+        symbol = "👍",
+        badgeColorHex = 0xFF3C8221,
+        lightBadgeColorHex = 0xFF35761B,
+        badgeContentColorHex = 0xFFFFFFFF,
+        darkInkColorHex = 0xFF86E35E,
+        lightInkColorHex = 0xFF2C6B15
+    ),
+    GOOD(
+        label = "Good",
+        symbol = "✓",
+        badgeColorHex = 0xFF4D743B,
+        lightBadgeColorHex = 0xFF436633,
+        badgeContentColorHex = 0xFFFFFFFF,
+        darkInkColorHex = 0xFFA3C78F,
+        lightInkColorHex = 0xFF3A5A2B
+    ),
+    BOOK(
+        label = "Book Move",
+        symbol = "📖",
+        badgeColorHex = 0xFF965E24,
+        lightBadgeColorHex = 0xFF85521D,
+        badgeContentColorHex = 0xFFFFFFFF,
+        darkInkColorHex = 0xFFE0A463,
+        lightInkColorHex = 0xFF7A4916
+    ),
+    INACCURACY(
+        label = "Inaccuracy",
+        symbol = "?!",
+        badgeColorHex = 0xFFD4A017,
+        lightBadgeColorHex = 0xFFC9930F,
+        badgeContentColorHex = 0xFFFFFFFF,
+        darkInkColorHex = 0xFFFACC15,
+        lightInkColorHex = 0xFF8A6200
+    ),
+    MISTAKE(
+        label = "Mistake",
+        symbol = "?",
+        badgeColorHex = 0xFFBA5B0A,
+        lightBadgeColorHex = 0xFFAB5107,
+        badgeContentColorHex = 0xFFFFFFFF,
+        darkInkColorHex = 0xFFFB923C,
+        lightInkColorHex = 0xFF9E4900
+    ),
+    MISS(
+        label = "Miss",
+        symbol = "✕",
+        badgeColorHex = 0xFFD44235,
+        lightBadgeColorHex = 0xFFC23629,
+        badgeContentColorHex = 0xFFFFFFFF,
+        darkInkColorHex = 0xFFFF7B6E,
+        lightInkColorHex = 0xFFB5281C
+    ),
+    BLUNDER(
+        label = "Blunder",
+        symbol = "??",
+        badgeColorHex = 0xFFB91C1C,
+        lightBadgeColorHex = 0xFFA61818,
+        badgeContentColorHex = 0xFFFFFFFF,
+        darkInkColorHex = 0xFFF87171,
+        lightInkColorHex = 0xFFA61B16
+    );
+
+    fun resolvedBadgeColorHex(isDark: Boolean): Long =
+        if (isDark) badgeColorHex else lightBadgeColorHex
+
+    fun resolvedInkColorHex(isDark: Boolean): Long =
+        if (isDark) darkInkColorHex else lightInkColorHex
 }
 
 /**

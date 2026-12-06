@@ -326,6 +326,7 @@ fun ChessBoard(
                                 MoveClassificationBadge(
                                     classification = moveClassification,
                                     size = (squareSizeDp * 0.42f).coerceIn(16.dp, 22.dp),
+                                    onBoardSquare = true,
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
                                         .padding(top = 1.dp, end = 1.dp)
