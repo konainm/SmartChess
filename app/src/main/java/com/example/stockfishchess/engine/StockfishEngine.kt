@@ -11,6 +11,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.exp
 
@@ -149,6 +150,8 @@ class StockfishEngine(private val context: Context) {
         @Volatile
         private var nativeLibsLoaded = false
 
+        private val nextOwnerId = AtomicLong(1L)
+
         @Synchronized
         private fun ensureNativeLibrariesLoaded() {
             if (nativeLibsLoaded) return
@@ -165,7 +168,10 @@ class StockfishEngine(private val context: Context) {
         private external fun nativeHasDotProd(): Boolean
     }
 
-    private external fun nativeInit(filesDirPath: String): Boolean
+    private val ownerId: Long = nextOwnerId.getAndIncrement()
+
+    private external fun nativeInit(filesDirPath: String, ownerId: Long): Boolean
+    private external fun nativeIsReady(): Boolean
     private external fun nativeGetBestMove(
         fen: String,
         elo: Int,
@@ -176,7 +182,7 @@ class StockfishEngine(private val context: Context) {
     ): String?
     private external fun nativeEvaluatePosition(fen: String, maxThinkTimeMs: Long): String?
     private external fun nativeStop()
-    private external fun nativeDestroy()
+    private external fun nativeDestroy(ownerId: Long)
 
     private val initMutex = Mutex()
 
@@ -201,24 +207,29 @@ class StockfishEngine(private val context: Context) {
         return nnueFile
     }
 
+    private fun isNativeEngineAlive(): Boolean =
+        isInitialized && nativeLibsLoaded && runCatching { nativeIsReady() }.getOrDefault(false)
+
     suspend fun start(): Boolean = withContext(Dispatchers.IO) {
-        if (isInitialized) return@withContext true
+        if (isNativeEngineAlive()) return@withContext true
         initMutex.withLock {
-            if (isInitialized) return@withLock true
+            if (isNativeEngineAlive()) return@withLock true
             try {
                 ensureNativeLibrariesLoaded()
                 ensureDefaultNnueCopied()
-                val ok = nativeInit(context.filesDir.absolutePath)
+                val ok = nativeInit(context.filesDir.absolutePath, ownerId)
                 if (!ok) {
+                    isInitialized = false
                     Log.e(TAG, "nativeInit returned false")
                     return@withLock false
                 }
                 isInitialized = true
                 if (BuildConfig.DEBUG) {
-                    Log.d(TAG, "Stockfish JNI engine ready")
+                    Log.d(TAG, "Stockfish JNI engine ready (owner=$ownerId)")
                 }
                 true
             } catch (e: Exception) {
+                isInitialized = false
                 Log.e(TAG, "Error initializing Stockfish JNI engine", e)
                 false
             }
@@ -234,7 +245,7 @@ class StockfishEngine(private val context: Context) {
         maxThinkTimeMs: Long? = null
     ): String? = withContext(Dispatchers.IO) {
         if (!FenValidator.isStructurallyValid(fen)) return@withContext null
-        if (!isInitialized && !start()) return@withContext null
+        if (!isNativeEngineAlive() && !start()) return@withContext null
         val move = nativeGetBestMove(fen, elo, whiteTimeMs, blackTimeMs, isUnlimited, maxThinkTimeMs ?: -1L)
         if (BuildConfig.DEBUG) {
             Log.d(TAG, "Best move found: $move")
@@ -247,7 +258,7 @@ class StockfishEngine(private val context: Context) {
         maxThinkTimeMs: Long = 260L
     ): EngineEvaluation? = withContext(Dispatchers.IO) {
         if (!FenValidator.isStructurallyValid(fen)) return@withContext null
-        if (!isInitialized && !start()) return@withContext null
+        if (!isNativeEngineAlive() && !start()) return@withContext null
         val raw = nativeEvaluatePosition(fen, maxThinkTimeMs) ?: return@withContext null
         val sp = fen.indexOf(' ')
         val isBlackToMove = sp > 0 && fen.getOrNull(sp + 1) == 'b'
@@ -255,14 +266,14 @@ class StockfishEngine(private val context: Context) {
     }
 
     fun stop() {
-        if (isInitialized) {
+        if (isNativeEngineAlive()) {
             nativeStop()
         }
     }
 
     fun destroy() {
-        if (isInitialized) {
-            nativeDestroy()
+        if (isInitialized && nativeLibsLoaded) {
+            nativeDestroy(ownerId)
             isInitialized = false
         }
     }

@@ -432,11 +432,60 @@ fun GameScreen(
     }
 
     val topTimeFlow = if (isFlipped) viewModel.timerManager.whiteTimeMs else viewModel.timerManager.blackTimeMs
+    val finalOutcomes: Pair<PlayerOutcomeBadge, PlayerOutcomeBadge>? = remember(
+        isReplayMode,
+        moveHistory.size,
+        liveBoard,
+        isGameOver,
+        gameOverMessage,
+        playerSide
+    ) {
+        if (!isReplayMode || moveHistory.isEmpty()) {
+            null
+        } else {
+            val resultTag = viewModel.getLastLoadedSavedGame()?.resultTag
+            when {
+                liveBoard.isMated -> {
+                    if (liveBoard.sideToMove == Side.BLACK) {
+                        PlayerOutcomeBadge.WON to PlayerOutcomeBadge.LOST
+                    } else {
+                        PlayerOutcomeBadge.LOST to PlayerOutcomeBadge.WON
+                    }
+                }
+                liveBoard.isStaleMate || liveBoard.isDraw -> {
+                    PlayerOutcomeBadge.DRAW to PlayerOutcomeBadge.DRAW
+                }
+                resultTag == "1-0" || gameOverMessage.contains("White wins", ignoreCase = true) -> {
+                    PlayerOutcomeBadge.WON to PlayerOutcomeBadge.LOST
+                }
+                resultTag == "0-1" || gameOverMessage.contains("Black wins", ignoreCase = true) -> {
+                    PlayerOutcomeBadge.LOST to PlayerOutcomeBadge.WON
+                }
+                resultTag == "1/2-1/2" ||
+                    gameOverMessage.contains("Draw", ignoreCase = true) ||
+                    gameOverMessage.contains("Stalemate", ignoreCase = true) -> {
+                    PlayerOutcomeBadge.DRAW to PlayerOutcomeBadge.DRAW
+                }
+                gameOverMessage.contains("You win", ignoreCase = true) -> {
+                    if (playerSide == Side.WHITE) {
+                        PlayerOutcomeBadge.WON to PlayerOutcomeBadge.LOST
+                    } else {
+                        PlayerOutcomeBadge.LOST to PlayerOutcomeBadge.WON
+                    }
+                }
+                else -> null
+            }
+        }
+    }
+    val whiteOutcome = finalOutcomes?.first
+    val blackOutcome = finalOutcomes?.second
+
     val topLabel = if (isFlipped) whiteLabel else blackLabel
     val topRoleSuffix = if (isFlipped) whiteRoleSuffix else blackRoleSuffix
     val topActive = !isGameOver && displayedBoard.sideToMove == (if (isFlipped) Side.WHITE else Side.BLACK)
     val topCapturedPieces = if (isFlipped) materialState.capturedByWhite else materialState.capturedByBlack
     val topMaterialAdvantage = if (isFlipped) materialState.whiteAdvantage else materialState.blackAdvantage
+    val topOutcome = if (isFlipped) whiteOutcome else blackOutcome
 
     val bottomTimeFlow = if (isFlipped) viewModel.timerManager.blackTimeMs else viewModel.timerManager.whiteTimeMs
     val bottomLabel = if (isFlipped) blackLabel else whiteLabel
@@ -444,6 +493,7 @@ fun GameScreen(
     val bottomActive = !isGameOver && displayedBoard.sideToMove == (if (isFlipped) Side.BLACK else Side.WHITE)
     val bottomCapturedPieces = if (isFlipped) materialState.capturedByBlack else materialState.capturedByWhite
     val bottomMaterialAdvantage = if (isFlipped) materialState.blackAdvantage else materialState.whiteAdvantage
+    val bottomOutcome = if (isFlipped) blackOutcome else whiteOutcome
 
     val listState = rememberLazyListState()
     val movePairs = remember(moveRecords) {
@@ -684,6 +734,7 @@ fun GameScreen(
                         roleSuffix = topRoleSuffix,
                         isActive = !isReplayMode && topActive,
                         showTimer = !showLiveAnalysis,
+                        outcomeBadge = topOutcome,
                         capturedPieces = topCapturedPieces,
                         materialAdvantage = topMaterialAdvantage
                     )
@@ -718,6 +769,7 @@ fun GameScreen(
                         roleSuffix = bottomRoleSuffix,
                         isActive = !isReplayMode && bottomActive,
                         showTimer = !showLiveAnalysis,
+                        outcomeBadge = bottomOutcome,
                         capturedPieces = bottomCapturedPieces,
                         materialAdvantage = bottomMaterialAdvantage
                     )
@@ -889,6 +941,7 @@ fun GameScreen(
                         roleSuffix = topRoleSuffix,
                         isActive = !isReplayMode && topActive,
                         showTimer = !showLiveAnalysis,
+                        outcomeBadge = topOutcome,
                         capturedPieces = topCapturedPieces,
                         materialAdvantage = topMaterialAdvantage
                     )
@@ -950,6 +1003,7 @@ fun GameScreen(
                         roleSuffix = bottomRoleSuffix,
                         isActive = !isReplayMode && bottomActive,
                         showTimer = !showLiveAnalysis,
+                        outcomeBadge = bottomOutcome,
                         capturedPieces = bottomCapturedPieces,
                         materialAdvantage = bottomMaterialAdvantage
                     )
@@ -2675,6 +2729,12 @@ private fun PartyPopperOverlay() {
     }
 }
 
+enum class PlayerOutcomeBadge(val label: String) {
+    WON("WON"),
+    LOST("LOST"),
+    DRAW("DRAW")
+}
+
 @Composable
 fun TimerView(
     timeFlow: StateFlow<Long>,
@@ -2682,6 +2742,7 @@ fun TimerView(
     roleSuffix: String? = null,
     isActive: Boolean = false,
     showTimer: Boolean = true,
+    outcomeBadge: PlayerOutcomeBadge? = null,
     capturedPieces: List<Piece> = emptyList(),
     materialAdvantage: Int = 0
 ) {
@@ -2708,7 +2769,7 @@ fun TimerView(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(end = if (showTimer) 10.dp else 0.dp)
+                    .padding(end = if (showTimer || outcomeBadge != null) 10.dp else 0.dp)
             ) {
                 if (roleSuffix != null) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2764,8 +2825,49 @@ fun TimerView(
                     fontWeight = FontWeight.Bold,
                     color = if (isActive) colors.accent else colors.textBody
                 )
+            } else if (outcomeBadge != null) {
+                OutcomePill(outcome = outcomeBadge)
             }
         }
+    }
+}
+
+@Composable
+private fun OutcomePill(outcome: PlayerOutcomeBadge) {
+    val colors = LocalAppColors.current
+    val (bgColor, borderColor, textColor) = when (outcome) {
+        PlayerOutcomeBadge.WON -> if (colors.isDark) {
+            Triple(Color(0xFF133A2C), Color(0xFF34D399), Color(0xFF6EE7B7))
+        } else {
+            Triple(Color(0xFFDCFCE7), Color(0xFF16A34A), Color(0xFF14532D))
+        }
+        PlayerOutcomeBadge.LOST -> if (colors.isDark) {
+            Triple(Color(0xFF3E1821), Color(0xFFF87171), Color(0xFFFCA5A5))
+        } else {
+            Triple(Color(0xFFFEE2E2), Color(0xFFDC2626), Color(0xFF7F1D1D))
+        }
+        PlayerOutcomeBadge.DRAW -> if (colors.isDark) {
+            Triple(Color(0xFF1C2D5A), Color(0xFF7DD3FC), Color(0xFFBAE6FD))
+        } else {
+            Triple(Color(0xFFE0EBFF), Color(0xFF2848A8), Color(0xFF1E3A8A))
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = bgColor,
+        border = BorderStroke(1.2.dp, borderColor)
+    ) {
+        Text(
+            text = outcome.label,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.ExtraBold,
+            letterSpacing = 0.8.sp,
+            color = textColor,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+        )
     }
 }
 

@@ -322,10 +322,18 @@ class MainActivity : ComponentActivity() {
                                             else -> null
                                         }
                                     }
-                                    eval = terminalEval
+                                    val computed = terminalEval
                                         ?: stockfishEngine.evaluatePosition(fen, maxThinkTimeMs = 240L)
-                                        ?: EngineEvaluation(whiteCentipawns = 0)
-                                    localCache[fen] = eval
+                                        ?: run {
+                                            stockfishEngine.start()
+                                            stockfishEngine.evaluatePosition(fen, maxThinkTimeMs = 240L)
+                                        }
+                                    if (computed != null) {
+                                        eval = computed
+                                        localCache[fen] = computed
+                                    } else {
+                                        eval = EngineEvaluation(whiteCentipawns = 0)
+                                    }
                                 }
                                 evalByPly.add(eval)
                                 analysisProgressDone = idx + 1
@@ -1054,7 +1062,8 @@ class MainActivity : ComponentActivity() {
                                                 sharedEvalCache = localCache.toMap()
                                                 moveClassifications = localClassifications.toMap()
                                             } else {
-                                                localCache[fen] = EngineEvaluation(whiteCentipawns = 0)
+                                                // Don't poison the cache with a fake 0.0 if evaluation was interrupted
+                                                break
                                             }
                                         }
                                     } catch (e: kotlinx.coroutines.CancellationException) {
@@ -1452,7 +1461,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        nearbyConnectionManager.disconnect(notifyPeer = true)
-        stockfishEngine.destroy()
+        if (isChangingConfigurations) {
+            stockfishEngine.stop()
+        } else {
+            nearbyConnectionManager.disconnect(notifyPeer = true)
+            stockfishEngine.destroy()
+        }
     }
 }

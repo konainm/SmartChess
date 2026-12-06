@@ -40,6 +40,7 @@ std::mutex g_ptrMutex;
 std::mutex g_bestMoveMutex;
 
 std::shared_ptr<Stockfish::Engine> g_engine;
+int64_t g_engineOwnerId = 0;
 std::string g_bestMove;
 bool g_staticInitDone = false;
 
@@ -162,7 +163,7 @@ extern "C" {
 
 JNIEXPORT jboolean JNICALL
 Java_com_example_stockfishchess_engine_StockfishEngine_nativeInit(
-    JNIEnv* env, jobject /* thiz */, jstring filesDirPath) {
+    JNIEnv* env, jobject /* thiz */, jstring filesDirPath, jlong ownerId) {
     std::string dirStr;
     if (!readJString(env, filesDirPath, dirStr) || dirStr.empty()) {
         LOGE("Invalid filesDirPath in nativeInit");
@@ -177,15 +178,14 @@ Java_com_example_stockfishchess_engine_StockfishEngine_nativeInit(
         g_staticInitDone = true;
     }
 
-    std::shared_ptr<Stockfish::Engine> oldEngine;
+    // If a live engine already exists, transfer ownership cleanly without tearing down NNUE/threads
     {
         std::lock_guard<std::mutex> ptrLock(g_ptrMutex);
-        oldEngine = std::move(g_engine);
-    }
-    if (oldEngine) {
-        oldEngine->stop();
-        oldEngine->wait_for_search_finished();
-        oldEngine.reset();
+        if (g_engine != nullptr) {
+            g_engineOwnerId = static_cast<int64_t>(ownerId);
+            LOGD("Stockfish 19 reused existing native engine (owner=%lld)", static_cast<long long>(ownerId));
+            return JNI_TRUE;
+        }
     }
 
     std::filesystem::path fakeBinary = std::filesystem::path(dirStr) / "stockfish";
@@ -238,10 +238,18 @@ Java_com_example_stockfishchess_engine_StockfishEngine_nativeInit(
     {
         std::lock_guard<std::mutex> ptrLock(g_ptrMutex);
         g_engine = std::move(newEngine);
+        g_engineOwnerId = static_cast<int64_t>(ownerId);
     }
 
-    LOGD("Stockfish 19 initialized: threads=%d hash=%dMB", cores, hashMB);
+    LOGD("Stockfish 19 initialized: threads=%d hash=%dMB owner=%lld", cores, hashMB, static_cast<long long>(ownerId));
     return JNI_TRUE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_stockfishchess_engine_StockfishEngine_nativeIsReady(
+    JNIEnv* /* env */, jobject /* thiz */) {
+    std::lock_guard<std::mutex> ptrLock(g_ptrMutex);
+    return (g_engine != nullptr) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jstring JNICALL
@@ -433,6 +441,7 @@ Java_com_example_stockfishchess_engine_StockfishEngine_nativeEvaluatePosition(
     if (encoded.empty()) {
         return nullptr;
     }
+    LOGD("nativeEvaluatePosition -> %s", encoded.c_str());
     return env->NewStringUTF(encoded.c_str());
 }
 
@@ -451,10 +460,16 @@ Java_com_example_stockfishchess_engine_StockfishEngine_nativeStop(
 
 JNIEXPORT void JNICALL
 Java_com_example_stockfishchess_engine_StockfishEngine_nativeDestroy(
-    JNIEnv* /* env */, jobject /* thiz */) {
+    JNIEnv* /* env */, jobject /* thiz */, jlong ownerId) {
     std::shared_ptr<Stockfish::Engine> engineToStop;
     {
         std::lock_guard<std::mutex> ptrLock(g_ptrMutex);
+        if (g_engine == nullptr || g_engineOwnerId != static_cast<int64_t>(ownerId)) {
+            LOGD("nativeDestroy ignored for stale owner=%lld (active=%lld)",
+                 static_cast<long long>(ownerId),
+                 static_cast<long long>(g_engineOwnerId));
+            return;
+        }
         engineToStop = g_engine;
     }
     if (engineToStop) {
@@ -465,7 +480,11 @@ Java_com_example_stockfishchess_engine_StockfishEngine_nativeDestroy(
     std::shared_ptr<Stockfish::Engine> oldEngine;
     {
         std::lock_guard<std::mutex> ptrLock(g_ptrMutex);
+        if (g_engineOwnerId != static_cast<int64_t>(ownerId)) {
+            return;
+        }
         oldEngine = std::move(g_engine);
+        g_engineOwnerId = 0;
     }
     if (oldEngine) {
         oldEngine->wait_for_search_finished();
