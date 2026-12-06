@@ -26,6 +26,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedButton
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
@@ -44,6 +45,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -58,6 +62,37 @@ import com.github.bhlangonijr.chesslib.Side
 import com.github.bhlangonijr.chesslib.Square
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+private val ClearBoardTrashIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "ClearBoardTrash",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(fill = SolidColor(Color.White)) {
+            moveTo(6f, 19f)
+            curveTo(6f, 20.1f, 6.9f, 21f, 8f, 21f)
+            horizontalLineTo(16f)
+            curveTo(17.1f, 21f, 18f, 20.1f, 18f, 19f)
+            verticalLineTo(7f)
+            horizontalLineTo(6f)
+            verticalLineTo(19f)
+            close()
+            moveTo(19f, 4f)
+            horizontalLineTo(15.5f)
+            lineTo(14.5f, 3f)
+            horizontalLineTo(9.5f)
+            lineTo(8.5f, 4f)
+            horizontalLineTo(5f)
+            verticalLineTo(6f)
+            horizontalLineTo(19f)
+            verticalLineTo(4f)
+            close()
+        }
+    }.build()
+}
 
 private val BoardFenSaver = Saver<Board, String>(
     save = { board ->
@@ -495,9 +530,46 @@ private fun CustomSetupControls(
         }
     }
 
-    Spacer(modifier = Modifier.height(12.dp))
+    Spacer(modifier = Modifier.height(10.dp))
 
-    // Turn Order & Clear Board Card
+    // Standalone Clear Board action button (above Turn Order card)
+    val clearBg = if (colors.isDark) Color(0xFF2B1722) else Color(0xFFFEF2F2)
+    val clearBorder = if (colors.isDark) Color(0x88F87171) else Color(0x99DC2626)
+    val clearContent = if (colors.isDark) Color(0xFFFCA5A5) else Color(0xFFB91C1C)
+    Surface(
+        onClick = onClearBoard,
+        shape = RoundedCornerShape(14.dp),
+        color = clearBg,
+        border = BorderStroke(1.dp, clearBorder),
+        shadowElevation = if (colors.isDark) 0.dp else 2.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(46.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxSize(),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = ClearBoardTrashIcon,
+                contentDescription = null,
+                tint = clearContent,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "Clear Board",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = clearContent
+            )
+        }
+    }
+
+    Spacer(modifier = Modifier.height(10.dp))
+
+    // Turn Order Card
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
@@ -557,16 +629,6 @@ private fun CustomSetupControls(
                         )
                     }
                 }
-            }
-
-            OutlinedButton(
-                onClick = onClearBoard,
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, colors.accent),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Clear Board")
             }
         }
     }
