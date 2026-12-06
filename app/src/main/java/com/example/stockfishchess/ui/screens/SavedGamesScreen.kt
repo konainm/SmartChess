@@ -169,8 +169,7 @@ fun SavedGamesScreen(
                 text = if (savedGames.isEmpty()) {
                     "Save matches or import any PGN to analyze with Stockfish"
                 } else {
-                    val label = if (savedGames.size == 1) "1 saved game" else "${savedGames.size} saved games"
-                    "$label • Tap a card to view & analyze"
+                    if (savedGames.size == 1) "1 saved game" else "${savedGames.size} saved games"
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.accent,

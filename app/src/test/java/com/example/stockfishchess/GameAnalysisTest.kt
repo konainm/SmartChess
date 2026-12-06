@@ -81,6 +81,11 @@ class GameAnalysisTest {
             "Black should have at least one blunder",
             (result.blackCounts[MoveClassification.BLUNDER] ?: 0) >= 1
         )
+        // First ply lookup returns exact earliest ply for that side & category, or null when 0
+        assertEquals(1, result.firstPlyFor(Side.WHITE, MoveClassification.BOOK))
+        assertEquals(2, result.firstPlyFor(Side.BLACK, MoveClassification.BOOK))
+        assertEquals(14, result.firstPlyFor(Side.BLACK, MoveClassification.BLUNDER))
+        assertNull(result.firstPlyFor(Side.WHITE, MoveClassification.BLUNDER))
     }
 
     @Test

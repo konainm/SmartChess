@@ -745,14 +745,15 @@ class GameViewModel : ViewModel() {
     }
 
     /**
-     * Opens the analyzed game inside the Game Viewer (replay mode) without writing anything to disk.
+     * Opens the analyzed game inside the Game Viewer (replay mode) without writing anything to disk,
+     * positioning the viewer at [targetPly] (default `0`).
      */
-    fun enterReplayViewerFromAnalysis(result: GameAnalysisResult) {
+    fun enterReplayViewerFromAnalysis(result: GameAnalysisResult, targetPly: Int = 0) {
         val loaded = lastLoadedSavedGame
         if (_isReplayMode.value && loaded != null &&
             (result.request.savedGameId == null || loaded.id == result.request.savedGameId)
         ) {
-            navigateToMove(0)
+            navigateToMove(targetPly.coerceIn(0, moves.size))
             return
         }
 
@@ -778,7 +779,7 @@ class GameViewModel : ViewModel() {
             isImportedPgn = false
         )
         loadSavedGame(transientGame, replayOnly = true, allowResume = false)
-        navigateToMove(0)
+        navigateToMove(targetPly.coerceIn(0, moves.size))
     }
 
     fun loadSavedGame(savedGame: SavedGame, replayOnly: Boolean, allowResume: Boolean = true) {

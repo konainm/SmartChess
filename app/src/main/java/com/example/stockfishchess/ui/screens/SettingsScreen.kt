@@ -37,6 +37,7 @@ import com.example.stockfishchess.ui.components.AppBackButtonRow
 import com.example.stockfishchess.ui.theme.LocalAppColors
 import com.example.stockfishchess.utils.BoardStyle
 import com.example.stockfishchess.utils.ThemeMode
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
@@ -52,6 +53,7 @@ fun SettingsScreen(
     preMoveEnabled: Boolean,
     themeMode: ThemeMode,
     boardStyle: BoardStyle,
+    onThemeModePreview: (ThemeMode?) -> Unit = {},
     onSaveSettings: (Boolean, Boolean, Boolean, ThemeMode, BoardStyle) -> Unit,
     onBack: () -> Unit
 ) {
@@ -63,6 +65,15 @@ fun SettingsScreen(
     var localPreMoveEnabled by remember { mutableStateOf(preMoveEnabled) }
     var localThemeMode by remember { mutableStateOf(themeMode) }
     var localBoardStyle by remember { mutableStateOf(boardStyle) }
+    var didSave by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (!didSave) {
+                onThemeModePreview(null)
+            }
+        }
+    }
 
     fun triggerHaptic() {
         if (localHapticsEnabled) {
@@ -130,12 +141,6 @@ fun SettingsScreen(
                         fontWeight = FontWeight.SemiBold,
                         color = colors.textPrimary
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Choose light, dark, or match your device theme",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textSecondary
-                    )
                     Spacer(modifier = Modifier.height(14.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -149,6 +154,7 @@ fun SettingsScreen(
                                     .clip(RoundedCornerShape(12.dp))
                                     .clickable {
                                         localThemeMode = mode
+                                        onThemeModePreview(mode)
                                         triggerHaptic()
                                     },
                                 shape = RoundedCornerShape(12.dp),
@@ -195,7 +201,7 @@ fun SettingsScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Customize the colors of the chess board",
+                        text = "Customize the colors of the chess board.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary
                     )
@@ -282,7 +288,7 @@ fun SettingsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                             Text("Haptic Feedback", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary, fontWeight = FontWeight.SemiBold)
-                            Text("Vibrate on move, slider & buttons", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                            Text("Subtle vibration on moves, sliders, and button taps.", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
                         }
                         Switch(
                             checked = localHapticsEnabled,
@@ -306,7 +312,7 @@ fun SettingsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                             Text("Engine CPU Usage Bar", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary, fontWeight = FontWeight.SemiBold)
-                            Text("Show live CPU load in 1 Player mode", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                            Text("Show live CPU load whenever the engine is active.", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
                         }
                         Switch(
                             checked = localShowCpuUsage,
@@ -330,7 +336,7 @@ fun SettingsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                             Text("Pre-Move", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary, fontWeight = FontWeight.SemiBold)
-                            Text("Queue one move during opponent's turn (vs Engine & 2P Nearby)", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                            Text("Queue a move during your opponent's turn (not available in Local Multiplayer).", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
                         }
                         Switch(
                             checked = localPreMoveEnabled,
@@ -351,6 +357,7 @@ fun SettingsScreen(
 
             ElevatedButton(
                 onClick = {
+                    didSave = true
                     triggerHaptic()
                     onSaveSettings(localHapticsEnabled, localShowCpuUsage, localPreMoveEnabled, localThemeMode, localBoardStyle)
                     onBack()
@@ -400,6 +407,7 @@ fun SettingsScreen(
                     onClick = {
                         triggerHaptic()
                         showDiscardDialog = false
+                        onThemeModePreview(null)
                         onBack()
                     },
                     colors = ButtonDefaults.elevatedButtonColors(

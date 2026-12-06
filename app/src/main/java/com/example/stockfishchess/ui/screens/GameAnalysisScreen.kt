@@ -1,11 +1,13 @@
 package com.example.stockfishchess.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -67,6 +69,7 @@ import com.example.stockfishchess.game.MoveClassification
 import com.example.stockfishchess.ui.components.AppBackButtonRow
 import com.example.stockfishchess.ui.components.MoveClassificationBadge
 import com.example.stockfishchess.ui.theme.LocalAppColors
+import com.github.bhlangonijr.chesslib.Side
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -141,12 +144,18 @@ fun GameAnalysisScreen(
     totalPositions: Int,
     canDeleteSavedAnalysis: Boolean = false,
     onDeleteAnalysis: () -> Unit = {},
+    onMoveCategoryClick: (plyIndex: Int) -> Unit = {},
     onReviewClick: () -> Unit,
     onCancelAnalysis: () -> Unit,
+    onFeedback: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val colors = LocalAppColors.current
     var overflowExpanded by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = isAnalyzing) {
+        onCancelAnalysis()
+    }
 
     Box(
         modifier = Modifier.fillMaxSize(),
@@ -161,7 +170,12 @@ fun GameAnalysisScreen(
         ) {
             AppBackButtonRow(
                 onBack = {
-                    if (isAnalyzing) onCancelAnalysis() else onBack()
+                    if (isAnalyzing) {
+                        onFeedback()
+                        onCancelAnalysis()
+                    } else {
+                        onBack()
+                    }
                 },
                 trailingContent = {
                     if (!isAnalyzing && result != null && canDeleteSavedAnalysis) {
@@ -244,7 +258,10 @@ fun GameAnalysisScreen(
                     blackName = request?.blackName ?: "Black",
                     analyzedPositions = analyzedPositions,
                     totalPositions = totalPositions,
-                    onCancel = onCancelAnalysis,
+                    onCancel = {
+                        onFeedback()
+                        onCancelAnalysis()
+                    },
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
@@ -386,6 +403,12 @@ fun GameAnalysisScreen(
                                         MoveClassification.BLUNDER -> Color(0xFFC41E1A)
                                     }
                                 }
+                                val whiteFirstPly = remember(result, classification) {
+                                    result.firstPlyFor(Side.WHITE, classification)
+                                }
+                                val blackFirstPly = remember(result, classification) {
+                                    result.firstPlyFor(Side.BLACK, classification)
+                                }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically
@@ -397,14 +420,28 @@ fun GameAnalysisScreen(
                                         color = colors.textPrimary,
                                         modifier = Modifier.weight(1.15f)
                                     )
-                                    Text(
-                                        text = whiteCount.toString(),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = countColor,
-                                        textAlign = TextAlign.Center,
-                                        modifier = Modifier.weight(0.75f)
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(0.75f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .then(
+                                                if (whiteFirstPly != null) {
+                                                    Modifier.clickable { onMoveCategoryClick(whiteFirstPly) }
+                                                } else {
+                                                    Modifier
+                                                }
+                                            )
+                                            .padding(vertical = 4.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = whiteCount.toString(),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = countColor,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
                                     Box(
                                         modifier = Modifier.weight(0.55f),
                                         contentAlignment = Alignment.Center
@@ -414,14 +451,28 @@ fun GameAnalysisScreen(
                                             size = 24.dp
                                         )
                                     }
-                                    Text(
-                                        text = blackCount.toString(),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = countColor,
-                                        textAlign = TextAlign.Center,
-                                        modifier = Modifier.weight(0.75f)
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(0.75f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .then(
+                                                if (blackFirstPly != null) {
+                                                    Modifier.clickable { onMoveCategoryClick(blackFirstPly) }
+                                                } else {
+                                                    Modifier
+                                                }
+                                            )
+                                            .padding(vertical = 4.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = blackCount.toString(),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = countColor,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
                                 }
                             }
                         }

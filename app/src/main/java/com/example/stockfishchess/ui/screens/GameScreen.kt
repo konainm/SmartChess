@@ -1284,6 +1284,7 @@ fun GameScreen(
                 ElevatedButton(
                     onClick = {
                         showExitConfirmationDialog = false
+                        onNavigationOrUndo()
                         onBackToMenu()
                     },
                     colors = ButtonDefaults.elevatedButtonColors(

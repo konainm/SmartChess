@@ -739,7 +739,7 @@ private fun HomeActionGrid(
                     color = colors.textPrimary
                 )
                 Text(
-                    text = "Theme, board & feel",
+                    text = "Appearance, board style & gameplay",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary,
                     maxLines = 1,

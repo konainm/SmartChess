@@ -214,13 +214,6 @@ fun CustomSetupScreen(
                         fontWeight = FontWeight.Bold,
                         color = colors.textPrimary
                     )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = "Tap to place/replace • Tap same or long-press to clear",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.accent,
-                        textAlign = TextAlign.Center
-                    )
                     Spacer(modifier = Modifier.height(10.dp))
                     Box(
                         modifier = Modifier
@@ -317,13 +310,6 @@ fun CustomSetupScreen(
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
                         color = colors.textPrimary
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Tap to place/replace • Tap same or long-press to clear",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.accent,
-                        textAlign = TextAlign.Center
                     )
 
                     Spacer(modifier = Modifier.height(14.dp))
@@ -587,7 +573,7 @@ private fun CustomSetupControls(
 
     Spacer(modifier = Modifier.height(12.dp))
 
-    // Stockfish Strength Card
+    // Engine Strength Card
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
@@ -602,7 +588,7 @@ private fun CustomSetupControls(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Stockfish Strength",
+                    text = "Engine Strength",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.textPrimary

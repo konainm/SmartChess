@@ -148,11 +148,13 @@ class MainActivity : ComponentActivity() {
             val showCpuUsage by settingsManager.showCpuUsageFlow.collectAsState(initial = true)
             val preMoveEnabled by settingsManager.preMoveEnabledFlow.collectAsState(initial = true)
             val themeMode by settingsManager.themeModeFlow.collectAsState(initial = ThemeMode.SYSTEM)
+            var previewThemeMode by remember { mutableStateOf<ThemeMode?>(null) }
+            val effectiveThemeMode = previewThemeMode ?: themeMode
             val boardStyle by settingsManager.boardStyleFlow.collectAsState(initial = com.example.stockfishchess.utils.BoardStyle.GREEN)
             val savedGames by savedGamesRepository.savedGames.collectAsState()
 
             val systemDark = isSystemInDarkTheme()
-            val isDarkTheme = when (themeMode) {
+            val isDarkTheme = when (effectiveThemeMode) {
                 ThemeMode.DARK -> true
                 ThemeMode.LIGHT -> false
                 ThemeMode.SYSTEM -> systemDark
@@ -276,7 +278,9 @@ class MainActivity : ComponentActivity() {
                                 savedGamesRepository.updateSavedGameAnalysis(request.savedGameId, encoded)
                             }
                         }
-                        if (navController.currentDestination?.route != "game_analysis") {
+                        if (navController.previousBackStackEntry?.destination?.route == "game_analysis") {
+                            navController.popBackStack()
+                        } else if (navController.currentDestination?.route != "game_analysis") {
                             navController.navigate("game_analysis")
                         }
                         return
@@ -537,9 +541,7 @@ class MainActivity : ComponentActivity() {
                                         opponentName = state.peerName
                                     )
                                     if (navController.currentDestination?.route != "game") {
-                                        navController.navigate("game") {
-                                            popUpTo("nearby_lobby") { inclusive = true }
-                                        }
+                                        navController.navigate("game")
                                     }
                                 }
                             }
@@ -581,9 +583,7 @@ class MainActivity : ComponentActivity() {
                                     localPlayerName = localName,
                                     opponentName = message.hostName
                                 )
-                                navController.navigate("game") {
-                                    popUpTo("nearby_lobby") { inclusive = true }
-                                }
+                                navController.navigate("game")
                             }
 
                             is NearbyMessage.MoveMade -> {
@@ -1089,8 +1089,6 @@ class MainActivity : ComponentActivity() {
                                     preMoveEnabled = preMoveEnabled,
                                     boardStyle = boardStyle,
                                     onBackToMenu = {
-                                        playMoveFeedback()
-                                        val wasReplay = gameViewModel.isReplayMode.value
                                         val wasPlayPosition = gameViewModel.isPlayPositionSession.value
                                         searchToken++
                                         stockfishEngine.stop()
@@ -1099,21 +1097,17 @@ class MainActivity : ComponentActivity() {
                                             nearbyConnectionManager.disconnect(notifyPeer = true)
                                         }
                                         isEngineThinking = false
-                                        when {
-                                            wasPlayPosition && gameViewModel.returnToReplayViewer() -> {
-                                                // Returned seamlessly to the Analysis Viewer for this game
-                                            }
-                                            wasReplay -> {
+                                        if (wasPlayPosition && gameViewModel.returnToReplayViewer()) {
+                                            // Returned seamlessly to the Analysis Viewer for this game
+                                        } else {
+                                            val prevRoute = navController.previousBackStackEntry?.destination?.route
+                                            if (prevRoute != "game_analysis") {
                                                 clearSessionAnalysis()
-                                                val prevRoute = navController.previousBackStackEntry?.destination?.route
-                                                if (prevRoute == "saved_games") {
-                                                    navController.popBackStack()
-                                                } else {
-                                                    navController.popBackStack("main_menu", false)
-                                                }
                                             }
-                                            else -> {
-                                                clearSessionAnalysis()
+                                            if (prevRoute == "nearby_lobby") {
+                                                nearbyConnectionManager.clearError()
+                                            }
+                                            if (!navController.popBackStack()) {
                                                 navController.popBackStack("main_menu", false)
                                             }
                                         }
@@ -1190,7 +1184,11 @@ class MainActivity : ComponentActivity() {
                                     onBackToAnalysis = {
                                         playMoveFeedback()
                                         if (completedAnalysisResult != null) {
-                                            navController.navigate("game_analysis")
+                                            if (navController.previousBackStackEntry?.destination?.route == "game_analysis") {
+                                                navController.popBackStack()
+                                            } else {
+                                                navController.navigate("game_analysis")
+                                            }
                                         }
                                     },
                                     onMoveMade = {
@@ -1403,23 +1401,28 @@ class MainActivity : ComponentActivity() {
                                         pendingAnalysisRequest = null
                                         navController.popBackStack()
                                     },
+                                    onMoveCategoryClick = { targetPly ->
+                                        playMoveFeedback()
+                                        val result = completedAnalysisResult ?: return@GameAnalysisScreen
+                                        sharedEvalCache = sharedEvalCache + result.toEvalCache()
+                                        gameViewModel.enterReplayViewerFromAnalysis(result, targetPly = targetPly)
+                                        navController.navigate("game")
+                                    },
                                     onReviewClick = {
                                         playMoveFeedback()
                                         val result = completedAnalysisResult ?: return@GameAnalysisScreen
                                         sharedEvalCache = sharedEvalCache + result.toEvalCache()
                                         gameViewModel.enterReplayViewerFromAnalysis(result)
-                                        if (!navController.popBackStack("game", false)) {
-                                            navController.navigate("game")
-                                        }
+                                        navController.navigate("game")
                                     },
                                     onCancelAnalysis = {
-                                        playMoveFeedback()
                                         analysisJob?.cancel()
                                         analysisJob = null
                                         stockfishEngine.stop()
                                         isRunningGameAnalysis = false
                                         navController.popBackStack()
                                     },
+                                    onFeedback = { playMoveFeedback() },
                                     onBack = {
                                         playMoveFeedback()
                                         navController.popBackStack()
@@ -1434,8 +1437,9 @@ class MainActivity : ComponentActivity() {
                                     preMoveEnabled = preMoveEnabled,
                                     themeMode = themeMode,
                                     boardStyle = boardStyle,
+                                    onThemeModePreview = { previewThemeMode = it },
                                     onSaveSettings = { newHaptics, newCpu, newPreMove, newTheme, newBoard ->
-                                        playMoveFeedback()
+                                        previewThemeMode = newTheme
                                         scope.launch {
                                             settingsManager.updateAll(
                                                 hapticsEnabled = newHaptics,
@@ -1444,10 +1448,10 @@ class MainActivity : ComponentActivity() {
                                                 themeMode = newTheme,
                                                 boardStyle = newBoard
                                             )
+                                            previewThemeMode = null
                                         }
                                     },
                                     onBack = {
-                                        playMoveFeedback()
                                         navController.popBackStack()
                                     }
                                 )

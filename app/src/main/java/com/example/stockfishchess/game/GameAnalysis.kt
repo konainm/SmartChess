@@ -51,6 +51,28 @@ data class GameAnalysisResult(
             put(fensByPly[i], eval)
         }
     }
+
+    /**
+     * Returns the earliest 1-based ply index where [side] played a move with [classification],
+     * or `null` if that player had no moves in that category.
+     */
+    fun firstPlyFor(side: Side, classification: MoveClassification): Int? {
+        if (fensByPly.isEmpty()) return null
+        val startSide = Board().apply {
+            if (fensByPly.first() != Constants.startStandardFENPosition) {
+                runCatching { loadFromFen(fensByPly.first()) }
+            }
+        }.sideToMove
+        return classificationsByPly.entries
+            .asSequence()
+            .filter { (ply, cls) ->
+                if (cls != classification) return@filter false
+                val moverIsWhite = if (ply % 2 == 1) startSide == Side.WHITE else startSide == Side.BLACK
+                (side == Side.WHITE) == moverIsWhite
+            }
+            .map { it.key }
+            .minOrNull()
+    }
 }
 
 object GameAnalyzer {
