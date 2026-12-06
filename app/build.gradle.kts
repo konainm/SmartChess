@@ -32,11 +32,36 @@ android {
     }
   }
 
+  signingConfigs {
+    create("release") {
+      val ksPath = System.getenv("KEYSTORE_PATH")
+      val ksPassword = System.getenv("KEYSTORE_PASSWORD")
+      val keyAliasEnv = System.getenv("KEY_ALIAS")
+      val keyPasswordEnv = System.getenv("KEY_PASSWORD")
+      if (!ksPath.isNullOrBlank() && !ksPassword.isNullOrBlank() &&
+        !keyAliasEnv.isNullOrBlank() && !keyPasswordEnv.isNullOrBlank()
+      ) {
+        storeFile = file(ksPath)
+        storePassword = ksPassword
+        keyAlias = keyAliasEnv
+        keyPassword = keyPasswordEnv
+      }
+    }
+  }
+
   buildTypes {
     release {
       isShrinkResources = true
       optimization {
         enable = true
+      }
+      proguardFiles(
+        getDefaultProguardFile("proguard-android-optimize.txt"),
+        "proguard-rules.pro"
+      )
+      val releaseSigning = signingConfigs.getByName("release")
+      if (releaseSigning.storeFile != null) {
+        signingConfig = releaseSigning
       }
     }
   }
@@ -71,6 +96,9 @@ dependencies {
 
   // Google Nearby Connections for offline 2-player local multiplayer
   implementation("com.google.android.gms:play-services-nearby:19.3.0")
+
+  // Ensure modern Fragment version (1.3.0+) for ActivityResult lint checks alongside Play Services / Firebase
+  implementation("androidx.fragment:fragment-ktx:1.8.6")
 
   // Firebase (Anonymous Auth + Realtime Database) for zero-account online 2P multiplayer
   implementation(platform("com.google.firebase:firebase-bom:34.1.0"))
