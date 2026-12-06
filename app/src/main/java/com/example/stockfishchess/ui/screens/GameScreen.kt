@@ -237,7 +237,7 @@ fun GameScreen(
     moveClassifications: Map<Int, MoveClassification> = emptyMap(),
     hasCompletedAnalysis: Boolean = false,
     showCpuUsage: Boolean = true,
-    preMoveEnabled: Boolean = true,
+    preMoveEnabled: Boolean = false,
     boardStyle: com.example.stockfishchess.utils.BoardStyle = com.example.stockfishchess.utils.BoardStyle.GREEN,
     onBackToMenu: () -> Unit,
     onMoveMade: () -> Unit,
@@ -295,7 +295,7 @@ fun GameScreen(
     val replayWhiteLabel by viewModel.replayWhiteLabel.collectAsState()
     val replayBlackLabel by viewModel.replayBlackLabel.collectAsState()
 
-    val isNearbyMode = gameMode == GameMode.NEARBY_TWO_PLAYER
+    val isNearbyMode = gameMode.isRemoteMultiplayer
 
     var selectedSquare by rememberSaveable { mutableStateOf<Square?>(null) }
     var showExitConfirmationDialog by rememberSaveable { mutableStateOf(false) }
@@ -323,7 +323,7 @@ fun GameScreen(
     val isOpponentResignedWin = isNearbyMode && isGameOver && gameOverMessage.contains("resigned. You win!")
     val localPlayerWonCheckmate = isCheckmate && when (gameMode) {
         GameMode.TWO_PLAYER -> true
-        GameMode.ONE_PLAYER, GameMode.NEARBY_TWO_PLAYER -> {
+        GameMode.ONE_PLAYER, GameMode.NEARBY_TWO_PLAYER, GameMode.ONLINE_TWO_PLAYER -> {
             val expectedWinner = if (playerSide == Side.WHITE) "White" else "Black"
             gameOverMessage.contains("$expectedWinner wins", ignoreCase = true)
         }
@@ -426,7 +426,7 @@ fun GameScreen(
     val isPlayersTurn = when {
         isReplayMode || isGameOver -> false
         gameMode == GameMode.ONE_PLAYER -> displayedBoard.sideToMove == playerSide
-        gameMode == GameMode.NEARBY_TWO_PLAYER -> displayedBoard.sideToMove == playerSide &&
+        gameMode.isRemoteMultiplayer -> displayedBoard.sideToMove == playerSide &&
             currentViewIndex == moveHistory.size &&
             !isGameOver &&
             !peerDisconnected
@@ -565,7 +565,7 @@ fun GameScreen(
     val canPreMoveNow = preMoveEnabled &&
         !isReplayMode &&
         !isGameOver &&
-        (gameMode == GameMode.ONE_PLAYER || (gameMode == GameMode.NEARBY_TWO_PLAYER && !peerDisconnected)) &&
+        (gameMode == GameMode.ONE_PLAYER || (gameMode.isRemoteMultiplayer && !peerDisconnected)) &&
         currentViewIndex == moveHistory.size &&
         displayedBoard.sideToMove != playerSide
 

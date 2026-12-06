@@ -1,0 +1,30 @@
+{
+  "project_info": {
+    "project_number": "1071992140676",
+    "firebase_url": "https://smartchess-a3ddb-default-rtdb.firebaseio.com",
+    "project_id": "smartchess-a3ddb",
+    "storage_bucket": "smartchess-a3ddb.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1071992140676:android:103f7b9916651d479f23d1",
+        "android_client_info": {
+          "package_name": "com.example.smartchess"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDqnhULIp6a4zfzZOoNqONNRMHDjYu2ZcI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

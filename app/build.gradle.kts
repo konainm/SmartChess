@@ -1,6 +1,7 @@
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
+  id("com.google.gms.google-services")
 }
 
 android {
@@ -70,6 +71,11 @@ dependencies {
 
   // Google Nearby Connections for offline 2-player local multiplayer
   implementation("com.google.android.gms:play-services-nearby:19.3.0")
+
+  // Firebase (Anonymous Auth + Realtime Database) for zero-account online 2P multiplayer
+  implementation(platform("com.google.firebase:firebase-bom:34.1.0"))
+  implementation("com.google.firebase:firebase-auth")
+  implementation("com.google.firebase:firebase-database")
 
   testImplementation(libs.junit)
   debugImplementation(libs.androidx.compose.ui.tooling)

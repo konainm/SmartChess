@@ -104,7 +104,7 @@ object PreMoveHelper {
      * (never Pass & Play, regardless of user settings).
      */
     fun isModeEligible(mode: GameMode): Boolean =
-        mode == GameMode.ONE_PLAYER || mode == GameMode.NEARBY_TWO_PLAYER
+        mode == GameMode.ONE_PLAYER || mode.isRemoteMultiplayer
 
     fun buildPreMove(board: Board, from: Square, to: Square, side: Side): Move {
         val piece = board.getPiece(from)

@@ -42,6 +42,7 @@ class PreMoveTest {
     fun preMoveModeEligibilityExcludesPassAndPlay() {
         assertTrue(PreMoveHelper.isModeEligible(GameMode.ONE_PLAYER))
         assertTrue(PreMoveHelper.isModeEligible(GameMode.NEARBY_TWO_PLAYER))
+        assertTrue(PreMoveHelper.isModeEligible(GameMode.ONLINE_TWO_PLAYER))
         assertFalse(PreMoveHelper.isModeEligible(GameMode.TWO_PLAYER))
     }
 

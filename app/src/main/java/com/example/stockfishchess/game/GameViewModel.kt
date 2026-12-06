@@ -16,7 +16,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 enum class GameMode {
-    ONE_PLAYER, TWO_PLAYER, NEARBY_TWO_PLAYER
+    ONE_PLAYER, TWO_PLAYER, NEARBY_TWO_PLAYER, ONLINE_TWO_PLAYER;
+
+    val isRemoteMultiplayer: Boolean
+        get() = this == NEARBY_TWO_PLAYER || this == ONLINE_TWO_PLAYER
 }
 
 enum class BoardPieceOrientation(val label: String, val subtitle: String) {
@@ -267,8 +270,13 @@ class GameViewModel : ViewModel() {
         timeIncrementSeconds: Int = lastTimeIncrementSeconds,
         allowHints: Boolean = _allowHints.value
     ) {
+        val activeRemoteMode = if (_gameMode.value == GameMode.ONLINE_TWO_PLAYER) {
+            GameMode.ONLINE_TWO_PLAYER
+        } else {
+            GameMode.NEARBY_TWO_PLAYER
+        }
         startGame(
-            mode = GameMode.NEARBY_TWO_PLAYER,
+            mode = activeRemoteMode,
             timeMinutes = timeMinutes,
             timeIncrementSeconds = timeIncrementSeconds,
             playerColor = newPlayerColor,
@@ -290,7 +298,7 @@ class GameViewModel : ViewModel() {
         val mode = _gameMode.value
         if (!PreMoveHelper.isModeEligible(mode)) return false
         if (_isReplayMode.value || _isGameOver.value) return false
-        if (mode == GameMode.NEARBY_TWO_PLAYER && _peerDisconnected.value) return false
+        if (mode.isRemoteMultiplayer && _peerDisconnected.value) return false
         if (_currentViewIndex.value != moves.size) return false
         if (_board.value.sideToMove == _playerSide.value) return false
         _queuedPreMove.value = move
@@ -313,7 +321,7 @@ class GameViewModel : ViewModel() {
         val mode = _gameMode.value
         if (!PreMoveHelper.isModeEligible(mode)) return null
         if (_isReplayMode.value || _isGameOver.value) return null
-        if (mode == GameMode.NEARBY_TWO_PLAYER && _peerDisconnected.value) return null
+        if (mode.isRemoteMultiplayer && _peerDisconnected.value) return null
 
         val matched = PreMoveHelper.resolveLegalPreMove(_board.value, pending, _playerSide.value)
             ?: return null
@@ -356,7 +364,7 @@ class GameViewModel : ViewModel() {
 
         val currentBoard = _board.value
 
-        if (_gameMode.value == GameMode.NEARBY_TWO_PLAYER) {
+        if (_gameMode.value.isRemoteMultiplayer) {
             if (_peerDisconnected.value) return false
             if (_currentViewIndex.value != moves.size) return false
             if (currentBoard.sideToMove != _playerSide.value) return false
@@ -415,7 +423,7 @@ class GameViewModel : ViewModel() {
         whiteTimeMs: Long,
         blackTimeMs: Long
     ): Boolean {
-        if (_gameMode.value != GameMode.NEARBY_TWO_PLAYER || _isGameOver.value) return false
+        if (!_gameMode.value.isRemoteMultiplayer || _isGameOver.value) return false
         if (expectedMoveNumber != moves.size + 1) return false
 
         val currentBoard = _board.value
@@ -594,14 +602,14 @@ class GameViewModel : ViewModel() {
         val engineName = "Stockfish 19 (${_engineElo.value})"
         val whiteName = when {
             mode == GameMode.ONE_PLAYER && side == Side.BLACK -> engineName
-            mode == GameMode.NEARBY_TWO_PLAYER && side == Side.WHITE -> _localPlayerName.value
-            mode == GameMode.NEARBY_TWO_PLAYER -> _opponentName.value
+            mode.isRemoteMultiplayer && side == Side.WHITE -> _localPlayerName.value
+            mode.isRemoteMultiplayer -> _opponentName.value
             else -> "White"
         }
         val blackName = when {
             mode == GameMode.ONE_PLAYER && side == Side.WHITE -> engineName
-            mode == GameMode.NEARBY_TWO_PLAYER && side == Side.BLACK -> _localPlayerName.value
-            mode == GameMode.NEARBY_TWO_PLAYER -> _opponentName.value
+            mode.isRemoteMultiplayer && side == Side.BLACK -> _localPlayerName.value
+            mode.isRemoteMultiplayer -> _opponentName.value
             else -> "Black"
         }
         return whiteName to blackName
@@ -624,7 +632,7 @@ class GameViewModel : ViewModel() {
         return when (_gameMode.value) {
             GameMode.ONE_PLAYER -> "vs Stockfish (${_engineElo.value} ELO)"
             GameMode.TWO_PLAYER -> "Pass & Play"
-            GameMode.NEARBY_TWO_PLAYER -> "vs ${_opponentName.value}"
+            GameMode.NEARBY_TWO_PLAYER, GameMode.ONLINE_TWO_PLAYER -> "vs ${_opponentName.value}"
         }
     }
 
@@ -701,7 +709,7 @@ class GameViewModel : ViewModel() {
                     "Engine (White)" to "You (Black)"
                 }
             }
-            _gameMode.value == GameMode.NEARBY_TWO_PLAYER -> {
+            _gameMode.value.isRemoteMultiplayer -> {
                 if (_playerSide.value == Side.WHITE) {
                     "${_localPlayerName.value} (White)" to "${_opponentName.value} (Black)"
                 } else {
@@ -785,11 +793,11 @@ class GameViewModel : ViewModel() {
     fun loadSavedGame(savedGame: SavedGame, replayOnly: Boolean, allowResume: Boolean = true) {
         val canResume = allowResume &&
             !savedGame.isImportedPgn &&
-            savedGame.mode != GameMode.NEARBY_TWO_PLAYER &&
+            !savedGame.mode.isRemoteMultiplayer &&
             savedGame.resultTag == "*"
         val effectiveReplayOnly = replayOnly || !canResume
 
-        val targetMode = if (savedGame.mode == GameMode.NEARBY_TWO_PLAYER) {
+        val targetMode = if (savedGame.mode.isRemoteMultiplayer) {
             GameMode.TWO_PLAYER
         } else {
             savedGame.mode
@@ -932,7 +940,7 @@ class GameViewModel : ViewModel() {
     }
 
     fun undoMove() {
-        if (_gameMode.value == GameMode.NEARBY_TWO_PLAYER || _isReplayMode.value) return
+        if (_gameMode.value.isRemoteMultiplayer || _isReplayMode.value) return
         if (moves.isNotEmpty()) {
             val isOnePlayer = _gameMode.value == GameMode.ONE_PLAYER
             val isPlayersTurn = _board.value.sideToMove == _playerSide.value

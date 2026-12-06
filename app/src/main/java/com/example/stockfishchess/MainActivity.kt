@@ -23,6 +23,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
@@ -62,6 +63,8 @@ import com.example.stockfishchess.nearby.NearbyConnectionManager
 import com.example.stockfishchess.nearby.NearbyConnectionState
 import com.example.stockfishchess.nearby.NearbyMessage
 import com.example.stockfishchess.nearby.NearbyProtocol
+import com.example.stockfishchess.online.OnlineConnectionManager
+import com.example.stockfishchess.online.OnlineConnectionState
 import com.example.stockfishchess.ui.screens.CustomSetupScreen
 import com.example.stockfishchess.ui.screens.GameAnalysisScreen
 import com.example.stockfishchess.ui.screens.GameScreen
@@ -69,6 +72,7 @@ import com.example.stockfishchess.ui.screens.GameSetupScreen
 import com.example.stockfishchess.ui.screens.HostColorChoice
 import com.example.stockfishchess.ui.screens.MainMenuScreen
 import com.example.stockfishchess.ui.screens.NearbyLobbyScreen
+import com.example.stockfishchess.ui.screens.OnlineLobbyScreen
 import com.example.stockfishchess.ui.screens.SavedGamesScreen
 import com.example.stockfishchess.ui.screens.SettingsScreen
 import com.example.stockfishchess.ui.theme.LocalAppColors
@@ -90,6 +94,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var stockfishEngine: StockfishEngine
     private lateinit var settingsManager: SettingsManager
     private lateinit var nearbyConnectionManager: NearbyConnectionManager
+    private lateinit var onlineConnectionManager: OnlineConnectionManager
     private lateinit var savedGamesRepository: SavedGamesRepository
 
     private var pendingPgnContentToSave: String? = null
@@ -140,13 +145,14 @@ class MainActivity : ComponentActivity() {
         stockfishEngine = StockfishEngine(this)
         settingsManager = SettingsManager(this)
         nearbyConnectionManager = NearbyConnectionManager(this)
+        onlineConnectionManager = OnlineConnectionManager()
         savedGamesRepository = SavedGamesRepository(this)
         handleSavePgnIntent(intent)
 
         setContent {
             val hapticsEnabled by settingsManager.hapticsEnabledFlow.collectAsState(initial = true)
             val showCpuUsage by settingsManager.showCpuUsageFlow.collectAsState(initial = true)
-            val preMoveEnabled by settingsManager.preMoveEnabledFlow.collectAsState(initial = true)
+            val preMoveEnabled by settingsManager.preMoveEnabledFlow.collectAsState(initial = false)
             val themeMode by settingsManager.themeModeFlow.collectAsState(initial = ThemeMode.SYSTEM)
             var previewThemeMode by remember { mutableStateOf<ThemeMode?>(null) }
             val effectiveThemeMode = previewThemeMode ?: themeMode
@@ -509,6 +515,166 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                fun sendRemoteMessage(message: NearbyMessage): Boolean = when (gameViewModel.gameMode.value) {
+                    GameMode.NEARBY_TWO_PLAYER -> nearbyConnectionManager.sendMessage(message)
+                    GameMode.ONLINE_TWO_PLAYER -> onlineConnectionManager.sendMessage(message)
+                    else -> false
+                }
+
+                fun handleIncomingRemoteMessage(
+                    mode: GameMode,
+                    isHost: Boolean,
+                    lobbyRoute: String,
+                    message: NearbyMessage
+                ) {
+                    when (message) {
+                        is NearbyMessage.StartGame -> {
+                            // Only guests waiting in the lobby can accept a StartGame message from the host
+                            if (isHost || navController.currentDestination?.route != lobbyRoute) {
+                                return
+                            }
+                            val localName = NearbyProtocol.sanitizePeerName(
+                                latestNearbyPlayerName.ifBlank { Build.MODEL.ifBlank { "Player" } },
+                                "Player"
+                            )
+                            clearSessionAnalysis()
+                            gameViewModel.startGame(
+                                mode = mode,
+                                timeMinutes = message.timeMinutes,
+                                timeIncrementSeconds = message.timeIncrementSeconds,
+                                playerColor = message.guestColor,
+                                allowHints = message.allowHints,
+                                localPlayerName = localName,
+                                opponentName = message.hostName
+                            )
+                            navController.navigate("game")
+                        }
+
+                        is NearbyMessage.MoveMade -> {
+                            if (gameViewModel.gameMode.value == mode &&
+                                gameViewModel.applyRemoteMove(
+                                    uci = message.uci,
+                                    expectedMoveNumber = message.moveNumber,
+                                    whiteTimeMs = message.whiteTimeMs,
+                                    blackTimeMs = message.blackTimeMs
+                                )
+                            ) {
+                                playBoardMoveHaptic()
+                                if (latestPreMoveEnabled &&
+                                    gameViewModel.queuedPreMove.value != null &&
+                                    !gameViewModel.isGameOver.value
+                                ) {
+                                    scope.launch {
+                                        kotlinx.coroutines.delay(120L)
+                                        if (navController.currentDestination?.route == "game" &&
+                                            gameViewModel.gameMode.value == mode &&
+                                            !gameViewModel.isGameOver.value
+                                        ) {
+                                            val preMoved = gameViewModel.tryExecuteQueuedPreMove()
+                                            if (preMoved != null) {
+                                                playBoardMoveHaptic()
+                                                val history = gameViewModel.moveHistory.value
+                                                sendRemoteMessage(
+                                                    NearbyMessage.MoveMade(
+                                                        uci = NearbyProtocol.toUci(preMoved),
+                                                        moveNumber = history.size,
+                                                        whiteTimeMs = gameViewModel.timerManager.whiteTimeMs.value,
+                                                        blackTimeMs = gameViewModel.timerManager.blackTimeMs.value
+                                                    )
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        NearbyMessage.Resign -> {
+                            if (gameViewModel.gameMode.value == mode &&
+                                !gameViewModel.isGameOver.value
+                            ) {
+                                gameViewModel.onOpponentResigned()
+                                playMoveFeedback()
+                            }
+                        }
+
+                        NearbyMessage.OfferDraw -> {
+                            if (gameViewModel.gameMode.value == mode &&
+                                !gameViewModel.isGameOver.value &&
+                                !gameViewModel.pendingDrawOfferFromOpponent.value
+                            ) {
+                                gameViewModel.onDrawOfferReceived()
+                                playMoveFeedback()
+                            }
+                        }
+
+                        NearbyMessage.AcceptDraw -> {
+                            if (gameViewModel.gameMode.value == mode &&
+                                gameViewModel.drawOfferSent.value
+                            ) {
+                                gameViewModel.onDrawAccepted()
+                                playMoveFeedback()
+                            }
+                        }
+
+                        NearbyMessage.DeclineDraw -> {
+                            if (gameViewModel.gameMode.value == mode &&
+                                gameViewModel.drawOfferSent.value
+                            ) {
+                                gameViewModel.onDrawDeclined()
+                            }
+                        }
+
+                        NearbyMessage.RequestRematch -> {
+                            if (gameViewModel.gameMode.value == mode &&
+                                gameViewModel.isGameOver.value &&
+                                !gameViewModel.pendingRematchFromOpponent.value
+                            ) {
+                                gameViewModel.onRematchRequestedByOpponent()
+                                playMoveFeedback()
+                            }
+                        }
+
+                        is NearbyMessage.AcceptRematch -> {
+                            if (gameViewModel.gameMode.value == mode &&
+                                gameViewModel.isGameOver.value &&
+                                gameViewModel.rematchRequested.value
+                            ) {
+                                val expectedSwappedColor = if (gameViewModel.playerSide.value == Side.WHITE) {
+                                    Side.BLACK
+                                } else {
+                                    Side.WHITE
+                                }
+                                clearSessionAnalysis()
+                                // Preserve the agreed time control & hints setting rather than trusting peer-modified values
+                                gameViewModel.startNearbyRematch(
+                                    newPlayerColor = expectedSwappedColor,
+                                    timeMinutes = gameViewModel.getLastTimeMinutes(),
+                                    timeIncrementSeconds = gameViewModel.getLastTimeIncrementSeconds(),
+                                    allowHints = gameViewModel.allowHints.value
+                                )
+                                playMoveFeedback()
+                            }
+                        }
+
+                        NearbyMessage.DeclineRematch -> {
+                            if (gameViewModel.gameMode.value == mode &&
+                                gameViewModel.rematchRequested.value
+                            ) {
+                                gameViewModel.onRematchDeclined()
+                            }
+                        }
+
+                        NearbyMessage.Leave -> {
+                            if (gameViewModel.gameMode.value == mode) {
+                                gameViewModel.onOpponentDisconnected(
+                                    "${gameViewModel.opponentName.value} left the match."
+                                )
+                            }
+                        }
+                    }
+                }
+
                 LaunchedEffect(nearbyConnectionManager) {
                     nearbyConnectionManager.state.collect { state ->
                         when (state) {
@@ -563,142 +729,75 @@ class MainActivity : ComponentActivity() {
                     nearbyConnectionManager.incomingMessages.collect { message ->
                         val connState = nearbyConnectionManager.state.value as? NearbyConnectionState.Connected
                             ?: return@collect
-                        when (message) {
-                            is NearbyMessage.StartGame -> {
-                                // Only guests waiting in the lobby can accept a StartGame message from the host
-                                if (connState.isHost || navController.currentDestination?.route != "nearby_lobby") {
-                                    return@collect
-                                }
-                                val localName = NearbyProtocol.sanitizePeerName(
-                                    latestNearbyPlayerName.ifBlank { Build.MODEL.ifBlank { "Player" } },
-                                    "Player"
-                                )
-                                clearSessionAnalysis()
-                                gameViewModel.startGame(
-                                    mode = GameMode.NEARBY_TWO_PLAYER,
-                                    timeMinutes = message.timeMinutes,
-                                    timeIncrementSeconds = message.timeIncrementSeconds,
-                                    playerColor = message.guestColor,
-                                    allowHints = message.allowHints,
-                                    localPlayerName = localName,
-                                    opponentName = message.hostName
-                                )
-                                navController.navigate("game")
-                            }
+                        handleIncomingRemoteMessage(
+                            mode = GameMode.NEARBY_TWO_PLAYER,
+                            isHost = connState.isHost,
+                            lobbyRoute = "nearby_lobby",
+                            message = message
+                        )
+                    }
+                }
 
-                            is NearbyMessage.MoveMade -> {
-                                if (gameViewModel.applyRemoteMove(
-                                        uci = message.uci,
-                                        expectedMoveNumber = message.moveNumber,
-                                        whiteTimeMs = message.whiteTimeMs,
-                                        blackTimeMs = message.blackTimeMs
+                LaunchedEffect(onlineConnectionManager) {
+                    onlineConnectionManager.state.collect { state ->
+                        when (state) {
+                            is OnlineConnectionState.Connected -> {
+                                if (state.isHost) {
+                                    val hostSide = latestNearbyHostColor.resolve()
+                                    val guestSide = if (hostSide == Side.WHITE) Side.BLACK else Side.WHITE
+                                    val hostName = latestNearbyPlayerName.trim().ifBlank { Build.MODEL.ifBlank { "Host" } }
+                                    val timeMinutes = latestNearbyTimeMinutes
+                                    val timeIncrementSeconds = latestNearbyTimeIncrementSeconds
+                                    val allowHints = latestNearbyAllowHints
+
+                                    onlineConnectionManager.sendMessage(
+                                        NearbyMessage.StartGame(
+                                            timeMinutes = timeMinutes,
+                                            guestColor = guestSide,
+                                            hostName = hostName,
+                                            allowHints = allowHints,
+                                            timeIncrementSeconds = timeIncrementSeconds
+                                        )
                                     )
-                                ) {
-                                    playBoardMoveHaptic()
-                                    if (latestPreMoveEnabled &&
-                                        gameViewModel.queuedPreMove.value != null &&
-                                        !gameViewModel.isGameOver.value
-                                    ) {
-                                        scope.launch {
-                                            kotlinx.coroutines.delay(120L)
-                                            if (navController.currentDestination?.route == "game" &&
-                                                !gameViewModel.isGameOver.value
-                                            ) {
-                                                val preMoved = gameViewModel.tryExecuteQueuedPreMove()
-                                                if (preMoved != null) {
-                                                    playBoardMoveHaptic()
-                                                    val history = gameViewModel.moveHistory.value
-                                                    nearbyConnectionManager.sendMessage(
-                                                        NearbyMessage.MoveMade(
-                                                            uci = NearbyProtocol.toUci(preMoved),
-                                                            moveNumber = history.size,
-                                                            whiteTimeMs = gameViewModel.timerManager.whiteTimeMs.value,
-                                                            blackTimeMs = gameViewModel.timerManager.blackTimeMs.value
-                                                        )
-                                                    )
-                                                }
-                                            }
-                                        }
+                                    clearSessionAnalysis()
+                                    gameViewModel.startGame(
+                                        mode = GameMode.ONLINE_TWO_PLAYER,
+                                        timeMinutes = timeMinutes,
+                                        timeIncrementSeconds = timeIncrementSeconds,
+                                        playerColor = hostSide,
+                                        allowHints = allowHints,
+                                        localPlayerName = hostName,
+                                        opponentName = state.peerName
+                                    )
+                                    if (navController.currentDestination?.route != "game") {
+                                        navController.navigate("game")
                                     }
                                 }
                             }
 
-                            NearbyMessage.Resign -> {
-                                if (gameViewModel.gameMode.value == GameMode.NEARBY_TWO_PLAYER &&
-                                    !gameViewModel.isGameOver.value
+                            is OnlineConnectionState.Disconnected -> {
+                                if (navController.currentDestination?.route == "game" &&
+                                    gameViewModel.gameMode.value == GameMode.ONLINE_TWO_PLAYER
                                 ) {
-                                    gameViewModel.onOpponentResigned()
-                                    playMoveFeedback()
+                                    gameViewModel.onOpponentDisconnected(state.reason)
                                 }
                             }
 
-                            NearbyMessage.OfferDraw -> {
-                                if (gameViewModel.gameMode.value == GameMode.NEARBY_TWO_PLAYER &&
-                                    !gameViewModel.isGameOver.value
-                                ) {
-                                    gameViewModel.onDrawOfferReceived()
-                                    playMoveFeedback()
-                                }
-                            }
-
-                            NearbyMessage.AcceptDraw -> {
-                                if (gameViewModel.gameMode.value == GameMode.NEARBY_TWO_PLAYER &&
-                                    gameViewModel.drawOfferSent.value
-                                ) {
-                                    gameViewModel.onDrawAccepted()
-                                    playMoveFeedback()
-                                }
-                            }
-
-                            NearbyMessage.DeclineDraw -> {
-                                if (gameViewModel.gameMode.value == GameMode.NEARBY_TWO_PLAYER &&
-                                    gameViewModel.drawOfferSent.value
-                                ) {
-                                    gameViewModel.onDrawDeclined()
-                                }
-                            }
-
-                            NearbyMessage.RequestRematch -> {
-                                if (gameViewModel.gameMode.value == GameMode.NEARBY_TWO_PLAYER &&
-                                    gameViewModel.isGameOver.value
-                                ) {
-                                    gameViewModel.onRematchRequestedByOpponent()
-                                    playMoveFeedback()
-                                }
-                            }
-
-                            is NearbyMessage.AcceptRematch -> {
-                                if (gameViewModel.gameMode.value == GameMode.NEARBY_TWO_PLAYER &&
-                                    gameViewModel.isGameOver.value &&
-                                    gameViewModel.rematchRequested.value
-                                ) {
-                                    clearSessionAnalysis()
-                                    gameViewModel.startNearbyRematch(
-                                        newPlayerColor = message.guestColor,
-                                        timeMinutes = message.timeMinutes,
-                                        timeIncrementSeconds = message.timeIncrementSeconds,
-                                        allowHints = message.allowHints
-                                    )
-                                    playMoveFeedback()
-                                }
-                            }
-
-                            NearbyMessage.DeclineRematch -> {
-                                if (gameViewModel.gameMode.value == GameMode.NEARBY_TWO_PLAYER &&
-                                    gameViewModel.rematchRequested.value
-                                ) {
-                                    gameViewModel.onRematchDeclined()
-                                }
-                            }
-
-                            NearbyMessage.Leave -> {
-                                if (gameViewModel.gameMode.value == GameMode.NEARBY_TWO_PLAYER) {
-                                    gameViewModel.onOpponentDisconnected(
-                                        "${gameViewModel.opponentName.value} left the match."
-                                    )
-                                }
-                            }
+                            else -> Unit
                         }
+                    }
+                }
+
+                LaunchedEffect(onlineConnectionManager) {
+                    onlineConnectionManager.incomingMessages.collect { message ->
+                        val connState = onlineConnectionManager.state.value as? OnlineConnectionState.Connected
+                            ?: return@collect
+                        handleIncomingRemoteMessage(
+                            mode = GameMode.ONLINE_TWO_PLAYER,
+                            isHost = connState.isHost,
+                            lobbyRoute = "online_lobby",
+                            message = message
+                        )
                     }
                 }
 
@@ -714,7 +813,9 @@ class MainActivity : ComponentActivity() {
                         NavHost(
                             navController = navController,
                             startDestination = "main_menu",
-                            modifier = Modifier.padding(innerPadding),
+                            modifier = Modifier
+                                .padding(innerPadding)
+                                .consumeWindowInsets(innerPadding),
                             enterTransition = {
                                 fadeIn(animationSpec = tween(180, easing = FastOutSlowInEasing))
                             },
@@ -750,6 +851,11 @@ class MainActivity : ComponentActivity() {
                                         playMoveFeedback()
                                         nearbyConnectionManager.clearError()
                                         navController.navigate("nearby_lobby")
+                                    },
+                                    onOnline2PClick = {
+                                        playMoveFeedback()
+                                        onlineConnectionManager.clearError()
+                                        navController.navigate("online_lobby")
                                     },
                                     onLoadGameClick = {
                                         playMoveFeedback()
@@ -837,6 +943,32 @@ class MainActivity : ComponentActivity() {
                                     onFeedback = { playMoveFeedback() },
                                     onBack = {
                                         nearbyConnectionManager.stopBrowsing()
+                                        navController.popBackStack()
+                                    }
+                                )
+                            }
+
+                            composable("online_lobby") {
+                                OnlineLobbyScreen(
+                                    connectionManager = onlineConnectionManager,
+                                    selectedTimeMinutes = nearbyTimeMinutes,
+                                    selectedTimeIncrementSeconds = nearbyTimeIncrementSeconds,
+                                    onTimeControlChange = { minutes, incrementSeconds ->
+                                        nearbyTimeMinutes = minutes
+                                        nearbyTimeIncrementSeconds = incrementSeconds
+                                    },
+                                    selectedHostColor = nearbyHostColor,
+                                    onHostColorChange = { nearbyHostColor = it },
+                                    allowHints = nearbyAllowHints,
+                                    onAllowHintsChange = { nearbyAllowHints = it },
+                                    playerName = nearbyPlayerName,
+                                    onPlayerNameChange = {
+                                        userEditedNearbyName = true
+                                        nearbyPlayerName = it
+                                    },
+                                    onFeedback = { playMoveFeedback() },
+                                    onBack = {
+                                        onlineConnectionManager.cancelHostingOrJoining()
                                         navController.popBackStack()
                                     }
                                 )
@@ -1094,8 +1226,10 @@ class MainActivity : ComponentActivity() {
                                         searchToken++
                                         stockfishEngine.stop()
                                         gameViewModel.timerManager.stop()
-                                        if (gameViewModel.gameMode.value == GameMode.NEARBY_TWO_PLAYER) {
-                                            nearbyConnectionManager.disconnect(notifyPeer = true)
+                                        when (gameViewModel.gameMode.value) {
+                                            GameMode.NEARBY_TWO_PLAYER -> nearbyConnectionManager.disconnect(notifyPeer = true)
+                                            GameMode.ONLINE_TWO_PLAYER -> onlineConnectionManager.disconnect(notifyPeer = true)
+                                            else -> Unit
                                         }
                                         isEngineThinking = false
                                         if (wasPlayPosition && gameViewModel.returnToReplayViewer()) {
@@ -1107,6 +1241,9 @@ class MainActivity : ComponentActivity() {
                                             }
                                             if (prevRoute == "nearby_lobby") {
                                                 nearbyConnectionManager.clearError()
+                                            }
+                                            if (prevRoute == "online_lobby") {
+                                                onlineConnectionManager.clearError()
                                             }
                                             if (!navController.popBackStack()) {
                                                 navController.popBackStack("main_menu", false)
@@ -1194,11 +1331,11 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onMoveMade = {
                                         playBoardMoveHaptic()
-                                        if (gameViewModel.gameMode.value == GameMode.NEARBY_TWO_PLAYER) {
+                                        if (gameViewModel.gameMode.value.isRemoteMultiplayer) {
                                             val history = gameViewModel.moveHistory.value
                                             val lastMove = history.lastOrNull()
                                             if (lastMove != null) {
-                                                nearbyConnectionManager.sendMessage(
+                                                sendRemoteMessage(
                                                     NearbyMessage.MoveMade(
                                                         uci = NearbyProtocol.toUci(lastMove),
                                                         moveNumber = history.size,
@@ -1235,8 +1372,8 @@ class MainActivity : ComponentActivity() {
                                                 navController.popBackStack()
                                             }
                                         } else when (gameViewModel.gameMode.value) {
-                                            GameMode.NEARBY_TWO_PLAYER -> {
-                                                nearbyConnectionManager.sendMessage(NearbyMessage.Resign)
+                                            GameMode.NEARBY_TWO_PLAYER, GameMode.ONLINE_TWO_PLAYER -> {
+                                                sendRemoteMessage(NearbyMessage.Resign)
                                                 gameViewModel.resignNearbyGame()
                                             }
                                             GameMode.ONE_PLAYER, GameMode.TWO_PLAYER -> {
@@ -1306,23 +1443,23 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onOfferDraw = {
                                         playMoveFeedback()
-                                        if (nearbyConnectionManager.sendMessage(NearbyMessage.OfferDraw)) {
+                                        if (sendRemoteMessage(NearbyMessage.OfferDraw)) {
                                             gameViewModel.onDrawOfferSent()
                                         }
                                     },
                                     onAcceptDraw = {
                                         playMoveFeedback()
-                                        nearbyConnectionManager.sendMessage(NearbyMessage.AcceptDraw)
+                                        sendRemoteMessage(NearbyMessage.AcceptDraw)
                                         gameViewModel.onDrawAccepted()
                                     },
                                     onDeclineDraw = {
                                         playMoveFeedback()
-                                        nearbyConnectionManager.sendMessage(NearbyMessage.DeclineDraw)
+                                        sendRemoteMessage(NearbyMessage.DeclineDraw)
                                         gameViewModel.dismissIncomingDrawOffer()
                                     },
                                     onRequestRematch = {
                                         playMoveFeedback()
-                                        if (nearbyConnectionManager.sendMessage(NearbyMessage.RequestRematch)) {
+                                        if (sendRemoteMessage(NearbyMessage.RequestRematch)) {
                                             gameViewModel.onRematchRequestedByLocal()
                                         }
                                     },
@@ -1333,7 +1470,7 @@ class MainActivity : ComponentActivity() {
                                         val timeMinutes = gameViewModel.getLastTimeMinutes()
                                         val timeIncrementSeconds = gameViewModel.getLastTimeIncrementSeconds()
                                         val allowHints = gameViewModel.allowHints.value
-                                        nearbyConnectionManager.sendMessage(
+                                        sendRemoteMessage(
                                             NearbyMessage.AcceptRematch(
                                                 guestColor = opponentNewColor,
                                                 timeMinutes = timeMinutes,
@@ -1351,7 +1488,7 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onDeclineRematch = {
                                         playMoveFeedback()
-                                        nearbyConnectionManager.sendMessage(NearbyMessage.DeclineRematch)
+                                        sendRemoteMessage(NearbyMessage.DeclineRematch)
                                         gameViewModel.dismissIncomingRematch()
                                     },
                                     onHintRequested = {
@@ -1470,6 +1607,7 @@ class MainActivity : ComponentActivity() {
             stockfishEngine.stop()
         } else {
             nearbyConnectionManager.disconnect(notifyPeer = true)
+            onlineConnectionManager.disconnect(notifyPeer = true)
             stockfishEngine.destroy()
         }
     }

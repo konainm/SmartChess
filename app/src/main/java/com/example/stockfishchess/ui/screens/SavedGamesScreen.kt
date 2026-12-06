@@ -243,13 +243,14 @@ fun SavedGamesScreen(
                             game.isImportedPgn -> "IMPORTED PGN"
                             game.mode == GameMode.ONE_PLAYER -> "VS ENGINE"
                             game.mode == GameMode.TWO_PLAYER -> "LOCAL"
+                            game.mode == GameMode.ONLINE_TWO_PLAYER -> "ONLINE"
                             else -> "NEARBY"
                         }
                         val savedDateText = remember(game.savedAtMs) {
                             dateFormatter.format(Date(game.savedAtMs))
                         }
                         val canResume = !game.isImportedPgn &&
-                            game.mode != GameMode.NEARBY_TWO_PLAYER &&
+                            !game.mode.isRemoteMultiplayer &&
                             game.resultTag == "*"
 
                         Card(

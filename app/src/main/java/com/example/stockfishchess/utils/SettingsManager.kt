@@ -67,7 +67,7 @@ class SettingsManager(private val context: Context) {
 
     val preMoveEnabledFlow: Flow<Boolean> = context.dataStore.data
         .map { preferences ->
-            preferences[PRE_MOVE_ENABLED] ?: true
+            preferences[PRE_MOVE_ENABLED] ?: false
         }
 
     val themeModeFlow: Flow<ThemeMode> = context.dataStore.data
