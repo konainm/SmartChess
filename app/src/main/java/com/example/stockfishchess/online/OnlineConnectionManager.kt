@@ -1,5 +1,11 @@
 package com.example.stockfishchess.online
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import com.example.stockfishchess.BuildConfig
 import com.example.stockfishchess.nearby.NearbyMessage
@@ -40,13 +46,17 @@ sealed interface OnlineConnectionState {
  * and Firebase Realtime Database. Reuses [NearbyProtocol] for identical move,
  * timer, draw-offer, resign, and rematch semantics as Nearby Multiplayer.
  */
-class OnlineConnectionManager {
+class OnlineConnectionManager(context: Context) {
     companion object {
         private const val TAG = "OnlineConnManager"
         private const val ROOMS_NODE = "rooms"
         private const val CODE_LENGTH = 6
         private const val MAX_ONLINE_PAYLOAD_CHARS = 256
         private const val MAX_ROOM_MESSAGES = 4000
+        private const val OPERATION_TIMEOUT_MS = 12_000L
+        private const val START_HANDSHAKE_TIMEOUT_MS = 12_000L
+        private const val OFFLINE_GRACE_MS = 6_000L
+        private const val SERVER_DISCONNECT_GRACE_MS = 8_000L
         // Unambiguous uppercase alphabet (excludes 0, 1, I, O)
         private const val CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
         private val secureRandom = SecureRandom()
@@ -69,11 +79,19 @@ class OnlineConnectionManager {
         fun isValidRoomCode(raw: String): Boolean = normalizeRoomCode(raw).length == CODE_LENGTH
     }
 
+    private val appContext = context.applicationContext
+    private val connectivityManager: ConnectivityManager? =
+        appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     private val auth: FirebaseAuth by lazy { FirebaseAuth.getInstance() }
     private val database: FirebaseDatabase by lazy { FirebaseDatabase.getInstance() }
 
     private val _state = MutableStateFlow<OnlineConnectionState>(OnlineConnectionState.Idle)
     val state: StateFlow<OnlineConnectionState> = _state.asStateFlow()
+
+    private val _isInternetAvailable = MutableStateFlow(checkActiveInternet())
+    val isInternetAvailable: StateFlow<Boolean> = _isInternetAvailable.asStateFlow()
 
     private val _incomingMessages = MutableSharedFlow<NearbyMessage>(extraBufferCapacity = 64)
     val incomingMessages: SharedFlow<NearbyMessage> = _incomingMessages.asSharedFlow()
@@ -82,27 +100,284 @@ class OnlineConnectionManager {
     private var activeRoomRef: DatabaseReference? = null
     private var roomValueListener: ValueEventListener? = null
     private var messagesChildListener: ChildEventListener? = null
+    private var serverConnectedRef: DatabaseReference? = null
+    private var serverConnectedListener: ValueEventListener? = null
+    private var hasObservedServerConnected: Boolean = false
     private var isHostRole: Boolean = false
     private var localUid: String? = null
     private var peerUid: String? = null
     private var localDisplayName: String = "Player"
     private var peerDisplayName: String = "Opponent"
     private var deliberateDisconnect: Boolean = false
+    private var operationSeq: Int = 0
     private val seenMessageIds = HashSet<String>()
 
+    private var operationTimeoutRunnable: Runnable? = null
+    private var startHandshakeTimeoutRunnable: Runnable? = null
+    private var offlineGraceRunnable: Runnable? = null
+    private var serverDisconnectGraceRunnable: Runnable? = null
+    private var networkCallbackRegistered: Boolean = false
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            postConnectivityRefresh()
+        }
+
+        override fun onLost(network: Network) {
+            postConnectivityRefresh()
+        }
+
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            postConnectivityRefresh()
+        }
+    }
+
+    init {
+        runCatching {
+            connectivityManager?.registerDefaultNetworkCallback(networkCallback)
+            networkCallbackRegistered = connectivityManager != null
+        }.onFailure { e ->
+            if (BuildConfig.DEBUG) Log.w(TAG, "Failed to register network callback", e)
+        }
+    }
+
+    fun refreshNetworkState(): Boolean {
+        val online = checkActiveInternet()
+        handleConnectivityUpdate(online)
+        return online
+    }
+
+    private fun postConnectivityRefresh() {
+        mainHandler.post {
+            handleConnectivityUpdate(checkActiveInternet())
+        }
+    }
+
+    private fun checkActiveInternet(): Boolean {
+        val cm = connectivityManager ?: return true
+        val active = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(active) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
+    private fun handleConnectivityUpdate(isOnline: Boolean) {
+        _isInternetAvailable.value = isOnline
+        if (isOnline) {
+            cancelOfflineGraceTimer()
+            return
+        }
+        when (_state.value) {
+            is OnlineConnectionState.CreatingRoom,
+            is OnlineConnectionState.JoiningRoom -> {
+                operationSeq++
+                cancelAllTimers()
+                cleanupListenersOnly(removeRoomIfWaiting = false)
+                _state.value = OnlineConnectionState.Error(
+                    "No internet connection. Please check your network and try again."
+                )
+            }
+            is OnlineConnectionState.WaitingForGuest -> {
+                scheduleOfflineGraceTimer(
+                    message = "Internet connection lost. Your room was closed.",
+                    asDisconnect = false
+                )
+            }
+            is OnlineConnectionState.Connected -> {
+                scheduleOfflineGraceTimer(
+                    message = "Internet connection lost.",
+                    asDisconnect = true
+                )
+            }
+            else -> Unit
+        }
+    }
+
+    private fun scheduleOperationTimeout(seq: Int, timeoutMessage: String) {
+        cancelOperationTimeout()
+        val runnable = Runnable {
+            if (operationSeq != seq) return@Runnable
+            if (_state.value is OnlineConnectionState.CreatingRoom ||
+                _state.value is OnlineConnectionState.JoiningRoom
+            ) {
+                operationSeq++
+                cancelAllTimers()
+                cleanupListenersOnly(removeRoomIfWaiting = false)
+                _state.value = OnlineConnectionState.Error(timeoutMessage)
+            }
+        }
+        operationTimeoutRunnable = runnable
+        mainHandler.postDelayed(runnable, OPERATION_TIMEOUT_MS)
+    }
+
+    private fun cancelOperationTimeout() {
+        operationTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        operationTimeoutRunnable = null
+    }
+
+    private fun scheduleStartHandshakeTimeout(seq: Int) {
+        cancelStartHandshakeTimeout()
+        val runnable = Runnable {
+            if (operationSeq != seq) return@Runnable
+            if (_state.value is OnlineConnectionState.Connected && !isHostRole) {
+                operationSeq++
+                cancelAllTimers()
+                deliberateDisconnect = true
+                activeRoomRef?.child("status")?.onDisconnect()?.cancel()
+                activeRoomRef?.child("status")?.setValue("closed")
+                cleanupListenersOnly(removeRoomIfWaiting = false)
+                _state.value = OnlineConnectionState.Error(
+                    "Host did not start the match in time. Please try joining again."
+                )
+            }
+        }
+        startHandshakeTimeoutRunnable = runnable
+        mainHandler.postDelayed(runnable, START_HANDSHAKE_TIMEOUT_MS)
+    }
+
+    fun cancelStartHandshakeTimeout() {
+        startHandshakeTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        startHandshakeTimeoutRunnable = null
+    }
+
+    private fun scheduleOfflineGraceTimer(message: String, asDisconnect: Boolean) {
+        if (offlineGraceRunnable != null) return
+        val runnable = Runnable {
+            offlineGraceRunnable = null
+            val stillOffline = !checkActiveInternet()
+            _isInternetAvailable.value = !stillOffline
+            if (!stillOffline || deliberateDisconnect) return@Runnable
+            val current = _state.value
+            if ((asDisconnect && current is OnlineConnectionState.Connected) ||
+                (!asDisconnect && current is OnlineConnectionState.WaitingForGuest)
+            ) {
+                operationSeq++
+                cancelAllTimers()
+                cleanupListenersOnly(removeRoomIfWaiting = false)
+                _state.value = if (asDisconnect) {
+                    OnlineConnectionState.Disconnected(message)
+                } else {
+                    OnlineConnectionState.Error(message)
+                }
+            }
+        }
+        offlineGraceRunnable = runnable
+        mainHandler.postDelayed(runnable, OFFLINE_GRACE_MS)
+    }
+
+    private fun cancelOfflineGraceTimer() {
+        offlineGraceRunnable?.let { mainHandler.removeCallbacks(it) }
+        offlineGraceRunnable = null
+    }
+
+    private fun scheduleServerDisconnectGraceTimer() {
+        if (serverDisconnectGraceRunnable != null) return
+        val runnable = Runnable {
+            serverDisconnectGraceRunnable = null
+            if (deliberateDisconnect) return@Runnable
+            when (_state.value) {
+                is OnlineConnectionState.Connected -> {
+                    operationSeq++
+                    cancelAllTimers()
+                    cleanupListenersOnly(removeRoomIfWaiting = false)
+                    _state.value = OnlineConnectionState.Disconnected(
+                        "Lost connection to online servers."
+                    )
+                }
+                is OnlineConnectionState.WaitingForGuest -> {
+                    operationSeq++
+                    cancelAllTimers()
+                    cleanupListenersOnly(removeRoomIfWaiting = false)
+                    _state.value = OnlineConnectionState.Error(
+                        "Lost connection to online servers. Your room was closed."
+                    )
+                }
+                else -> Unit
+            }
+        }
+        serverDisconnectGraceRunnable = runnable
+        mainHandler.postDelayed(runnable, SERVER_DISCONNECT_GRACE_MS)
+    }
+
+    private fun cancelServerDisconnectGraceTimer() {
+        serverDisconnectGraceRunnable?.let { mainHandler.removeCallbacks(it) }
+        serverDisconnectGraceRunnable = null
+    }
+
+    private fun cancelAllTimers() {
+        cancelOperationTimeout()
+        cancelStartHandshakeTimeout()
+        cancelOfflineGraceTimer()
+        cancelServerDisconnectGraceTimer()
+    }
+
+    private fun attachServerConnectionMonitor() {
+        detachServerConnectionMonitor()
+        hasObservedServerConnected = false
+        val ref = database.getReference(".info/connected")
+        val listener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                val connected = snapshot.getValue(Boolean::class.java) == true
+                if (connected) {
+                    hasObservedServerConnected = true
+                    cancelServerDisconnectGraceTimer()
+                } else if (hasObservedServerConnected && !deliberateDisconnect) {
+                    if (_state.value is OnlineConnectionState.Connected ||
+                        _state.value is OnlineConnectionState.WaitingForGuest
+                    ) {
+                        scheduleServerDisconnectGraceTimer()
+                    }
+                }
+            }
+
+            override fun onCancelled(error: DatabaseError) = Unit
+        }
+        serverConnectedRef = ref
+        serverConnectedListener = listener
+        ref.addValueEventListener(listener)
+    }
+
+    private fun detachServerConnectionMonitor() {
+        val ref = serverConnectedRef
+        val listener = serverConnectedListener
+        if (ref != null && listener != null) {
+            ref.removeEventListener(listener)
+        }
+        serverConnectedRef = null
+        serverConnectedListener = null
+        hasObservedServerConnected = false
+        cancelServerDisconnectGraceTimer()
+    }
+
     fun startHosting(playerName: String) {
+        if (!refreshNetworkState()) {
+            _state.value = OnlineConnectionState.Error(
+                "No internet connection. Connect to Wi-Fi or mobile data and try again."
+            )
+            return
+        }
+        operationSeq++
+        val seq = operationSeq
+        cancelAllTimers()
         cleanupListenersOnly(removeRoomIfWaiting = true)
         isHostRole = true
         deliberateDisconnect = false
         localDisplayName = NearbyProtocol.sanitizePeerName(playerName, "Host")
         _state.value = OnlineConnectionState.CreatingRoom
+        scheduleOperationTimeout(
+            seq = seq,
+            timeoutMessage = "Connection timed out while creating the room. Check your internet connection and try again."
+        )
 
         ensureAnonymousAuth(
             onSuccess = { uid ->
+                if (operationSeq != seq) return@ensureAnonymousAuth
                 localUid = uid
-                tryCreateUniqueRoom(uid, attemptsLeft = 4)
+                tryCreateUniqueRoom(uid, seq, attemptsLeft = 4)
             },
             onFailure = { msg ->
+                if (operationSeq != seq) return@ensureAnonymousAuth
+                cancelOperationTimeout()
                 _state.value = OnlineConnectionState.Error(msg)
             }
         )
@@ -114,20 +389,37 @@ class OnlineConnectionManager {
             _state.value = OnlineConnectionState.Error("Please enter a valid 6-character room code.")
             return
         }
+        if (!refreshNetworkState()) {
+            _state.value = OnlineConnectionState.Error(
+                "No internet connection. Connect to Wi-Fi or mobile data and try again."
+            )
+            return
+        }
+        operationSeq++
+        val seq = operationSeq
+        cancelAllTimers()
         cleanupListenersOnly(removeRoomIfWaiting = true)
         isHostRole = false
         deliberateDisconnect = false
         localDisplayName = NearbyProtocol.sanitizePeerName(playerName, "Player")
         _state.value = OnlineConnectionState.JoiningRoom(code)
+        scheduleOperationTimeout(
+            seq = seq,
+            timeoutMessage = "Connection timed out while joining room ${formatRoomCode(code)}. Check your internet connection and try again."
+        )
 
         ensureAnonymousAuth(
             onSuccess = { uid ->
+                if (operationSeq != seq) return@ensureAnonymousAuth
                 localUid = uid
                 val roomRef = database.reference.child(ROOMS_NODE).child(code)
                 roomRef.get()
                     .addOnSuccessListener { snapshot ->
-                        if (_state.value !is OnlineConnectionState.JoiningRoom) return@addOnSuccessListener
+                        if (operationSeq != seq || _state.value !is OnlineConnectionState.JoiningRoom) {
+                            return@addOnSuccessListener
+                        }
                         if (!snapshot.exists()) {
+                            cancelOperationTimeout()
                             _state.value = OnlineConnectionState.Error(
                                 "Room ${formatRoomCode(code)} was not found. Check the code and try again."
                             )
@@ -142,11 +434,13 @@ class OnlineConnectionManager {
                         )
                         when {
                             hostUid == uid -> {
+                                cancelOperationTimeout()
                                 _state.value = OnlineConnectionState.Error(
                                     "You cannot join your own room from the same device."
                                 )
                             }
                             status != "waiting" || !existingGuestUid.isNullOrBlank() -> {
+                                cancelOperationTimeout()
                                 _state.value = OnlineConnectionState.Error(
                                     "Room ${formatRoomCode(code)} is already full or closed."
                                 )
@@ -159,25 +453,30 @@ class OnlineConnectionManager {
                                 )
                                 roomRef.updateChildren(joinUpdates)
                                     .addOnSuccessListener {
-                                        if (_state.value !is OnlineConnectionState.JoiningRoom) {
+                                        if (operationSeq != seq || _state.value !is OnlineConnectionState.JoiningRoom) {
                                             roomRef.child("status").setValue("closed")
                                             return@addOnSuccessListener
                                         }
+                                        cancelOperationTimeout()
                                         activeRoomCode = code
                                         activeRoomRef = roomRef
                                         peerUid = hostUid
                                         peerDisplayName = hostName
                                         seenMessageIds.clear()
                                         roomRef.child("status").onDisconnect().setValue("closed")
+                                        attachServerConnectionMonitor()
                                         _state.value = OnlineConnectionState.Connected(
                                             roomCode = code,
                                             peerName = hostName,
                                             isHost = false
                                         )
+                                        scheduleStartHandshakeTimeout(seq)
                                         attachMessagesListener(roomRef, code, uid, hostUid)
                                         attachRoomStatusListener(roomRef, code, isHost = false)
                                     }
                                     .addOnFailureListener { e ->
+                                        if (operationSeq != seq) return@addOnFailureListener
+                                        cancelOperationTimeout()
                                         if (BuildConfig.DEBUG) Log.e(TAG, "joinRoom update failed", e)
                                         _state.value = OnlineConnectionState.Error(
                                             friendlyFirebaseError(e, "Could not join room ${formatRoomCode(code)}.")
@@ -187,6 +486,8 @@ class OnlineConnectionManager {
                         }
                     }
                     .addOnFailureListener { e ->
+                        if (operationSeq != seq) return@addOnFailureListener
+                        cancelOperationTimeout()
                         if (BuildConfig.DEBUG) Log.e(TAG, "joinRoom get failed", e)
                         _state.value = OnlineConnectionState.Error(
                             friendlyFirebaseError(e, "Could not connect to SmartChess Online. Check your internet connection.")
@@ -194,6 +495,8 @@ class OnlineConnectionManager {
                     }
             },
             onFailure = { msg ->
+                if (operationSeq != seq) return@ensureAnonymousAuth
+                cancelOperationTimeout()
                 _state.value = OnlineConnectionState.Error(msg)
             }
         )
@@ -204,6 +507,14 @@ class OnlineConnectionManager {
         if (currentState !is OnlineConnectionState.Connected) return false
         val roomRef = activeRoomRef ?: return false
         val uid = localUid ?: return false
+        if (!checkActiveInternet()) {
+            _isInternetAvailable.value = false
+            scheduleOfflineGraceTimer(
+                message = "Internet connection lost.",
+                asDisconnect = true
+            )
+            return false
+        }
         val payloadStr = String(NearbyProtocol.encode(message), StandardCharsets.UTF_8)
         if (payloadStr.isEmpty() || payloadStr.length > MAX_ONLINE_PAYLOAD_CHARS) return false
         val msgData = mapOf<String, Any>(
@@ -219,7 +530,9 @@ class OnlineConnectionManager {
     }
 
     fun cancelHostingOrJoining() {
+        operationSeq++
         deliberateDisconnect = true
+        cancelAllTimers()
         cleanupListenersOnly(removeRoomIfWaiting = true)
         _state.value = OnlineConnectionState.Idle
     }
@@ -227,10 +540,12 @@ class OnlineConnectionManager {
     fun disconnect(notifyPeer: Boolean = true) {
         val wasConnected = _state.value is OnlineConnectionState.Connected
         val roomRef = activeRoomRef
-        if (notifyPeer && wasConnected && roomRef != null) {
+        if (notifyPeer && wasConnected && roomRef != null && checkActiveInternet()) {
             sendMessage(NearbyMessage.Leave)
         }
+        operationSeq++
         deliberateDisconnect = true
+        cancelAllTimers()
         if (roomRef != null) {
             roomRef.onDisconnect().cancel()
             roomRef.child("status").onDisconnect().cancel()
@@ -247,6 +562,15 @@ class OnlineConnectionManager {
     fun clearError() {
         if (_state.value is OnlineConnectionState.Error || _state.value is OnlineConnectionState.Disconnected) {
             _state.value = OnlineConnectionState.Idle
+        }
+    }
+
+    fun release() {
+        cancelAllTimers()
+        cleanupListenersOnly(removeRoomIfWaiting = false)
+        if (networkCallbackRegistered) {
+            runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
+            networkCallbackRegistered = false
         }
     }
 
@@ -274,9 +598,10 @@ class OnlineConnectionManager {
             }
     }
 
-    private fun tryCreateUniqueRoom(uid: String, attemptsLeft: Int) {
-        if (_state.value !is OnlineConnectionState.CreatingRoom) return
+    private fun tryCreateUniqueRoom(uid: String, seq: Int, attemptsLeft: Int) {
+        if (operationSeq != seq || _state.value !is OnlineConnectionState.CreatingRoom) return
         if (attemptsLeft <= 0) {
+            cancelOperationTimeout()
             _state.value = OnlineConnectionState.Error("Could not allocate a room code. Please try again.")
             return
         }
@@ -284,9 +609,9 @@ class OnlineConnectionManager {
         val roomRef = database.reference.child(ROOMS_NODE).child(code)
         roomRef.get()
             .addOnSuccessListener { snapshot ->
-                if (_state.value !is OnlineConnectionState.CreatingRoom) return@addOnSuccessListener
+                if (operationSeq != seq || _state.value !is OnlineConnectionState.CreatingRoom) return@addOnSuccessListener
                 if (snapshot.exists()) {
-                    tryCreateUniqueRoom(uid, attemptsLeft - 1)
+                    tryCreateUniqueRoom(uid, seq, attemptsLeft - 1)
                     return@addOnSuccessListener
                 }
                 val roomData = mapOf<String, Any>(
@@ -297,14 +622,16 @@ class OnlineConnectionManager {
                 )
                 roomRef.setValue(roomData)
                     .addOnSuccessListener {
-                        if (_state.value !is OnlineConnectionState.CreatingRoom) {
+                        if (operationSeq != seq || _state.value !is OnlineConnectionState.CreatingRoom) {
                             roomRef.removeValue()
                             return@addOnSuccessListener
                         }
+                        cancelOperationTimeout()
                         activeRoomCode = code
                         activeRoomRef = roomRef
                         seenMessageIds.clear()
                         roomRef.onDisconnect().removeValue()
+                        attachServerConnectionMonitor()
                         attachRoomStatusListener(roomRef, code, isHost = true)
                         _state.value = OnlineConnectionState.WaitingForGuest(
                             roomCode = code,
@@ -312,11 +639,13 @@ class OnlineConnectionManager {
                         )
                     }
                     .addOnFailureListener { e ->
+                        if (operationSeq != seq) return@addOnFailureListener
                         if (BuildConfig.DEBUG) Log.e(TAG, "createRoom setValue failed", e)
                         if (e.localizedMessage?.contains("Permission denied", ignoreCase = true) == true && attemptsLeft > 1) {
                             // Room code collision race; retry with a fresh code
-                            tryCreateUniqueRoom(uid, attemptsLeft - 1)
+                            tryCreateUniqueRoom(uid, seq, attemptsLeft - 1)
                         } else {
+                            cancelOperationTimeout()
                             _state.value = OnlineConnectionState.Error(
                                 friendlyFirebaseError(e, "Failed to create online room. Please try again.")
                             )
@@ -324,6 +653,8 @@ class OnlineConnectionManager {
                     }
             }
             .addOnFailureListener { e ->
+                if (operationSeq != seq) return@addOnFailureListener
+                cancelOperationTimeout()
                 if (BuildConfig.DEBUG) Log.e(TAG, "createRoom check failed", e)
                 _state.value = OnlineConnectionState.Error(
                     friendlyFirebaseError(e, "Could not reach online servers. Check your internet connection.")
@@ -338,6 +669,7 @@ class OnlineConnectionManager {
                 if (activeRoomCode != code) return
                 if (!snapshot.exists()) {
                     if (_state.value is OnlineConnectionState.Connected && !deliberateDisconnect) {
+                        cancelAllTimers()
                         cleanupListenersOnly(removeRoomIfWaiting = false)
                         _state.value = OnlineConnectionState.Disconnected("$peerDisplayName disconnected.")
                     }
@@ -365,6 +697,7 @@ class OnlineConnectionManager {
                         attachMessagesListener(roomRef, code, uid, guestUid)
                     }
                 } else if (status == "closed" && _state.value is OnlineConnectionState.Connected && !deliberateDisconnect) {
+                    cancelAllTimers()
                     cleanupListenersOnly(removeRoomIfWaiting = false)
                     _state.value = OnlineConnectionState.Disconnected("$peerDisplayName left the match.")
                 }
@@ -373,8 +706,9 @@ class OnlineConnectionManager {
             override fun onCancelled(error: DatabaseError) {
                 if (BuildConfig.DEBUG) Log.w(TAG, "roomValueListener cancelled: ${error.message}")
                 if (activeRoomCode == code && !deliberateDisconnect) {
+                    cancelAllTimers()
                     cleanupListenersOnly(removeRoomIfWaiting = false)
-                    _state.value = OnlineConnectionState.Error("Lost connection to online match.")
+                    _state.value = OnlineConnectionState.Disconnected("Lost connection to online match.")
                 }
             }
         }
@@ -424,6 +758,7 @@ class OnlineConnectionManager {
     }
 
     private fun cleanupListenersOnly(removeRoomIfWaiting: Boolean) {
+        detachServerConnectionMonitor()
         val roomRef = activeRoomRef
         if (roomRef != null) {
             roomValueListener?.let { roomRef.removeEventListener(it) }

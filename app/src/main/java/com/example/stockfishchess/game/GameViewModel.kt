@@ -121,6 +121,13 @@ class GameViewModel : ViewModel() {
     private val _nearbyNotice = MutableStateFlow<String?>(null)
     val nearbyNotice: StateFlow<String?> = _nearbyNotice.asStateFlow()
 
+    private val _disconnectAlertReason = MutableStateFlow<String?>(null)
+    val disconnectAlertReason: StateFlow<String?> = _disconnectAlertReason.asStateFlow()
+
+    fun dismissDisconnectAlert() {
+        _disconnectAlertReason.value = null
+    }
+
     // Saved-game Viewer / Replay mode state
     private val _isReplayMode = MutableStateFlow(false)
     val isReplayMode: StateFlow<Boolean> = _isReplayMode.asStateFlow()
@@ -197,6 +204,7 @@ class GameViewModel : ViewModel() {
         _pendingRematchFromOpponent.value = false
         _rematchRequested.value = false
         _nearbyNotice.value = null
+        _disconnectAlertReason.value = null
         _isReplayMode.value = false
         _canResumeFromReplay.value = false
         _isImportedPgnReplay.value = false
@@ -614,6 +622,7 @@ class GameViewModel : ViewModel() {
     }
 
     fun onOpponentDisconnected(reason: String) {
+        val alreadyDisconnected = _peerDisconnected.value
         _peerDisconnected.value = true
         _queuedPreMove.value = null
         _pendingDrawOfferFromOpponent.value = false
@@ -624,8 +633,9 @@ class GameViewModel : ViewModel() {
         if (!_isGameOver.value) {
             _isGameOver.value = true
             _gameOverMessage.value = reason
-        } else {
-            _nearbyNotice.value = reason
+        }
+        if (!alreadyDisconnected) {
+            _disconnectAlertReason.value = reason
         }
     }
 

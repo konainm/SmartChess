@@ -297,6 +297,7 @@ fun GameScreen(
     val pendingRematchFromOpponent by viewModel.pendingRematchFromOpponent.collectAsState()
     val rematchRequested by viewModel.rematchRequested.collectAsState()
     val nearbyNotice by viewModel.nearbyNotice.collectAsState()
+    val disconnectAlertReason by viewModel.disconnectAlertReason.collectAsState()
     val isReplayMode by viewModel.isReplayMode.collectAsState()
     val isPlayPositionSession by viewModel.isPlayPositionSession.collectAsState()
     val showLiveAnalysis = isReplayMode || isPlayPositionSession
@@ -1540,6 +1541,48 @@ fun GameScreen(
                     )
                 ) {
                     Text("Accept Draw")
+                }
+            }
+        )
+    }
+
+    val activeDisconnectReason = disconnectAlertReason
+    if (activeDisconnectReason != null && isNearbyMode && !isReplayMode) {
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissDisconnectAlert() },
+            containerColor = colors.dialogBg,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textBody,
+            title = { Text("Connection Lost", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "$activeDisconnectReason\n\nWould you like to return to the lobby or stay here to review the game?"
+                )
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        onNavigationOrUndo()
+                        viewModel.dismissDisconnectAlert()
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = colors.accent)
+                ) {
+                    Text("Stay & Review")
+                }
+            },
+            confirmButton = {
+                ElevatedButton(
+                    onClick = {
+                        onNavigationOrUndo()
+                        viewModel.dismissDisconnectAlert()
+                        onBackToMenu()
+                    },
+                    colors = ButtonDefaults.elevatedButtonColors(
+                        containerColor = colors.buttonPrimaryBg,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text("Back to Lobby")
                 }
             }
         )

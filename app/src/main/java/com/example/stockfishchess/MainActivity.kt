@@ -145,7 +145,7 @@ class MainActivity : ComponentActivity() {
         stockfishEngine = StockfishEngine(this)
         settingsManager = SettingsManager(this)
         nearbyConnectionManager = NearbyConnectionManager(this)
-        onlineConnectionManager = OnlineConnectionManager()
+        onlineConnectionManager = OnlineConnectionManager(this)
         savedGamesRepository = SavedGamesRepository(this)
         handleSavePgnIntent(intent)
 
@@ -590,6 +590,11 @@ class MainActivity : ComponentActivity() {
                             if (isHost || navController.currentDestination?.route != lobbyRoute) {
                                 return
                             }
+                            if (mode == GameMode.ONLINE_TWO_PLAYER) {
+                                onlineConnectionManager.cancelStartHandshakeTimeout()
+                            } else if (mode == GameMode.NEARBY_TWO_PLAYER) {
+                                nearbyConnectionManager.cancelStartHandshakeTimeout()
+                            }
                             val localName = NearbyProtocol.sanitizePeerName(
                                 latestNearbyPlayerName.ifBlank { Build.MODEL.ifBlank { "Player" } },
                                 "Player"
@@ -770,10 +775,22 @@ class MainActivity : ComponentActivity() {
                             }
 
                             is NearbyConnectionState.Disconnected -> {
-                                if (navController.currentDestination?.route == "game" &&
-                                    gameViewModel.gameMode.value == GameMode.NEARBY_TWO_PLAYER
+                                val route = navController.currentDestination?.route
+                                if ((route == "game" || route == "game_analysis") &&
+                                    gameViewModel.gameMode.value == GameMode.NEARBY_TWO_PLAYER &&
+                                    !gameViewModel.isReplayMode.value
                                 ) {
                                     gameViewModel.onOpponentDisconnected(state.reason)
+                                }
+                            }
+
+                            is NearbyConnectionState.Error -> {
+                                val route = navController.currentDestination?.route
+                                if ((route == "game" || route == "game_analysis") &&
+                                    gameViewModel.gameMode.value == GameMode.NEARBY_TWO_PLAYER &&
+                                    !gameViewModel.isReplayMode.value
+                                ) {
+                                    gameViewModel.onOpponentDisconnected(state.message)
                                 }
                             }
 
@@ -833,10 +850,22 @@ class MainActivity : ComponentActivity() {
                             }
 
                             is OnlineConnectionState.Disconnected -> {
-                                if (navController.currentDestination?.route == "game" &&
-                                    gameViewModel.gameMode.value == GameMode.ONLINE_TWO_PLAYER
+                                val route = navController.currentDestination?.route
+                                if ((route == "game" || route == "game_analysis") &&
+                                    gameViewModel.gameMode.value == GameMode.ONLINE_TWO_PLAYER &&
+                                    !gameViewModel.isReplayMode.value
                                 ) {
                                     gameViewModel.onOpponentDisconnected(state.reason)
+                                }
+                            }
+
+                            is OnlineConnectionState.Error -> {
+                                val route = navController.currentDestination?.route
+                                if ((route == "game" || route == "game_analysis") &&
+                                    gameViewModel.gameMode.value == GameMode.ONLINE_TWO_PLAYER &&
+                                    !gameViewModel.isReplayMode.value
+                                ) {
+                                    gameViewModel.onOpponentDisconnected(state.message)
                                 }
                             }
 
@@ -1676,7 +1705,9 @@ class MainActivity : ComponentActivity() {
             stockfishEngine.stop()
         } else {
             nearbyConnectionManager.disconnect(notifyPeer = true)
+            nearbyConnectionManager.release()
             onlineConnectionManager.disconnect(notifyPeer = true)
+            onlineConnectionManager.release()
             stockfishEngine.destroy()
         }
     }

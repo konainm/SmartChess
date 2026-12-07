@@ -1,7 +1,16 @@
 package com.example.stockfishchess.nearby
 
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.net.wifi.WifiManager
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
+import androidx.core.content.ContextCompat
 import com.example.stockfishchess.BuildConfig
 import com.google.android.gms.common.ConnectionResult
 import com.google.android.gms.common.GoogleApiAvailability
@@ -58,14 +67,23 @@ class NearbyConnectionManager(context: Context) {
         private const val TAG = "NearbyConnManager"
         private const val SERVICE_ID = "com.example.smartchess.nearby"
         private const val MAX_DISCOVERED_HOSTS = 32
+        private const val CONNECT_TIMEOUT_MS = 15_000L
+        private const val START_HANDSHAKE_TIMEOUT_MS = 12_000L
         private val STRATEGY = Strategy.P2P_POINT_TO_POINT
     }
 
     private val appContext = context.applicationContext
     private val connectionsClient: ConnectionsClient by lazy { Nearby.getConnectionsClient(appContext) }
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private val _state = MutableStateFlow<NearbyConnectionState>(NearbyConnectionState.Idle)
     val state: StateFlow<NearbyConnectionState> = _state.asStateFlow()
+
+    private val _isBluetoothEnabled = MutableStateFlow(checkBluetoothEnabled())
+    val isBluetoothEnabled: StateFlow<Boolean> = _isBluetoothEnabled.asStateFlow()
+
+    private val _isWifiEnabled = MutableStateFlow(checkWifiEnabled())
+    val isWifiEnabled: StateFlow<Boolean> = _isWifiEnabled.asStateFlow()
 
     private val _localNotice = MutableStateFlow<String?>(null)
     val localNotice: StateFlow<String?> = _localNotice.asStateFlow()
@@ -80,6 +98,132 @@ class NearbyConnectionManager(context: Context) {
     private var locallyRejectedEndpointId: String? = null
     private var pendingPeerName: String = "Opponent"
     private var deliberateDisconnect: Boolean = false
+    private var operationSeq: Int = 0
+    private var connectTimeoutRunnable: Runnable? = null
+    private var startHandshakeTimeoutRunnable: Runnable? = null
+    private var radioReceiverRegistered: Boolean = false
+
+    private val radioStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            mainHandler.post { refreshRadioStates() }
+        }
+    }
+
+    init {
+        val filter = IntentFilter().apply {
+            addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
+            addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                appContext,
+                radioStateReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            radioReceiverRegistered = true
+        }.onFailure { e ->
+            if (BuildConfig.DEBUG) Log.w(TAG, "Failed to register radio receiver", e)
+        }
+    }
+
+    fun hasAnyNearbyRadio(): Boolean = _isBluetoothEnabled.value || _isWifiEnabled.value
+
+    fun refreshRadioStates(): Boolean {
+        val bt = checkBluetoothEnabled()
+        val wifi = checkWifiEnabled()
+        _isBluetoothEnabled.value = bt
+        _isWifiEnabled.value = wifi
+        val anyOn = bt || wifi
+        if (!anyOn) {
+            when (_state.value) {
+                is NearbyConnectionState.Advertising,
+                is NearbyConnectionState.Discovering,
+                is NearbyConnectionState.Connecting,
+                is NearbyConnectionState.ConfirmingConnection -> {
+                    operationSeq++
+                    cancelAllTimers()
+                    stopInternal(resetToIdle = false)
+                    _state.value = NearbyConnectionState.Error(
+                        "Bluetooth and Wi-Fi were turned off. Turn on at least one to host or join a Nearby game."
+                    )
+                }
+                is NearbyConnectionState.Connected -> {
+                    operationSeq++
+                    cancelAllTimers()
+                    stopInternal(resetToIdle = false)
+                    _state.value = NearbyConnectionState.Disconnected(
+                        "Bluetooth and Wi-Fi were turned off."
+                    )
+                }
+                else -> Unit
+            }
+        }
+        return anyOn
+    }
+
+    private fun checkBluetoothEnabled(): Boolean = runCatching {
+        val bm = appContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        bm?.adapter?.isEnabled == true
+    }.getOrDefault(false)
+
+    private fun checkWifiEnabled(): Boolean = runCatching {
+        val wm = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        wm?.isWifiEnabled == true
+    }.getOrDefault(false)
+
+    private fun scheduleConnectTimeout(seq: Int, message: String) {
+        cancelConnectTimeout()
+        val runnable = Runnable {
+            if (operationSeq != seq) return@Runnable
+            val current = _state.value
+            if (current is NearbyConnectionState.Connecting ||
+                current is NearbyConnectionState.ConfirmingConnection
+            ) {
+                val ep = activeEndpointId
+                if (ep != null) {
+                    locallyRejectedEndpointId = ep
+                    connectionsClient.rejectConnection(ep)
+                    connectionsClient.disconnectFromEndpoint(ep)
+                }
+                activeEndpointId = null
+                _state.value = NearbyConnectionState.Error(message)
+            }
+        }
+        connectTimeoutRunnable = runnable
+        mainHandler.postDelayed(runnable, CONNECT_TIMEOUT_MS)
+    }
+
+    private fun cancelConnectTimeout() {
+        connectTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        connectTimeoutRunnable = null
+    }
+
+    private fun scheduleStartHandshakeTimeout(seq: Int) {
+        cancelStartHandshakeTimeout()
+        val runnable = Runnable {
+            if (operationSeq != seq) return@Runnable
+            if (_state.value is NearbyConnectionState.Connected && !isHostRole) {
+                deliberateDisconnect = true
+                stopInternal(resetToIdle = false)
+                _state.value = NearbyConnectionState.Error(
+                    "Host did not start the match in time. Please try again."
+                )
+            }
+        }
+        startHandshakeTimeoutRunnable = runnable
+        mainHandler.postDelayed(runnable, START_HANDSHAKE_TIMEOUT_MS)
+    }
+
+    fun cancelStartHandshakeTimeout() {
+        startHandshakeTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        startHandshakeTimeoutRunnable = null
+    }
+
+    private fun cancelAllTimers() {
+        cancelConnectTimeout()
+        cancelStartHandshakeTimeout()
+    }
 
     private val payloadCallback = object : PayloadCallback() {
         override fun onPayloadReceived(endpointId: String, payload: Payload) {
@@ -151,6 +295,7 @@ class NearbyConnectionManager(context: Context) {
                 connectionsClient.rejectConnection(endpointId)
                 return
             }
+            cancelConnectTimeout()
             activeEndpointId = endpointId
             locallyRejectedEndpointId = null
             _localNotice.value = null
@@ -178,6 +323,7 @@ class NearbyConnectionManager(context: Context) {
                 }
                 return
             }
+            cancelConnectTimeout()
             when (statusCode) {
                 ConnectionsStatusCodes.STATUS_OK -> {
                     connectionsClient.stopAdvertising()
@@ -185,11 +331,15 @@ class NearbyConnectionManager(context: Context) {
                     discoveredHosts.clear()
                     activeEndpointId = endpointId
                     _localNotice.value = null
+                    val seq = ++operationSeq
                     _state.value = NearbyConnectionState.Connected(
                         endpointId = endpointId,
                         peerName = pendingPeerName,
                         isHost = isHostRole
                     )
+                    if (!isHostRole) {
+                        scheduleStartHandshakeTimeout(seq)
+                    }
                 }
 
                 ConnectionsStatusCodes.STATUS_CONNECTION_REJECTED -> {
@@ -212,6 +362,7 @@ class NearbyConnectionManager(context: Context) {
             }
             // Ignore stale/non-active endpoint disconnects
             if (activeEndpointId != endpointId) return
+            cancelAllTimers()
             activeEndpointId = null
             if (deliberateDisconnect) {
                 deliberateDisconnect = false
@@ -229,6 +380,8 @@ class NearbyConnectionManager(context: Context) {
 
     fun startHosting(playerName: String) {
         if (!ensureReady()) return
+        operationSeq++
+        cancelAllTimers()
         stopInternal(resetToIdle = false)
         isHostRole = true
         localDisplayName = NearbyProtocol.sanitizePeerName(playerName, "Host")
@@ -252,6 +405,8 @@ class NearbyConnectionManager(context: Context) {
 
     fun startDiscovering(playerName: String) {
         if (!ensureReady()) return
+        operationSeq++
+        cancelAllTimers()
         stopInternal(resetToIdle = false)
         isHostRole = false
         localDisplayName = NearbyProtocol.sanitizePeerName(playerName, "Player")
@@ -274,17 +429,25 @@ class NearbyConnectionManager(context: Context) {
     }
 
     fun requestConnection(endpointId: String, peerName: String) {
+        if (!refreshRadioStates()) return
+        val seq = ++operationSeq
         pendingPeerName = NearbyProtocol.sanitizePeerName(peerName, "Host")
         activeEndpointId = endpointId
         locallyRejectedEndpointId = null
         _localNotice.value = null
         _state.value = NearbyConnectionState.Connecting(endpointId, pendingPeerName)
+        scheduleConnectTimeout(
+            seq = seq,
+            message = "Connection to $pendingPeerName timed out. Make sure both devices are nearby and try again."
+        )
 
         connectionsClient.requestConnection(
             localDisplayName,
             endpointId,
             connectionLifecycleCallback
         ).addOnFailureListener { e ->
+            if (operationSeq != seq) return@addOnFailureListener
+            cancelConnectTimeout()
             if (BuildConfig.DEBUG) Log.e(TAG, "requestConnection failed", e)
             if (activeEndpointId == endpointId) activeEndpointId = null
             _state.value = NearbyConnectionState.Error(friendlyExceptionMessage(e, "Could not reach $pendingPeerName."))
@@ -294,10 +457,17 @@ class NearbyConnectionManager(context: Context) {
     fun acceptConnection(endpointId: String) {
         val confirming = _state.value as? NearbyConnectionState.ConfirmingConnection ?: return
         if (confirming.endpointId != endpointId || confirming.localAccepted) return
+        val seq = ++operationSeq
         _localNotice.value = null
         _state.value = confirming.copy(localAccepted = true)
+        scheduleConnectTimeout(
+            seq = seq,
+            message = "$pendingPeerName did not confirm in time. Please try again."
+        )
         connectionsClient.acceptConnection(endpointId, payloadCallback)
             .addOnFailureListener { e ->
+                if (operationSeq != seq) return@addOnFailureListener
+                cancelConnectTimeout()
                 if (BuildConfig.DEBUG) Log.e(TAG, "acceptConnection failed", e)
                 if (activeEndpointId == endpointId) activeEndpointId = null
                 _state.value = NearbyConnectionState.Error(friendlyExceptionMessage(e, "Failed to accept connection."))
@@ -305,6 +475,8 @@ class NearbyConnectionManager(context: Context) {
     }
 
     fun rejectConnection(endpointId: String) {
+        operationSeq++
+        cancelConnectTimeout()
         locallyRejectedEndpointId = endpointId
         connectionsClient.rejectConnection(endpointId)
         if (activeEndpointId == endpointId) {
@@ -333,11 +505,15 @@ class NearbyConnectionManager(context: Context) {
         if (notifyPeer && _state.value is NearbyConnectionState.Connected && activeEndpointId != null) {
             sendMessage(NearbyMessage.Leave)
         }
+        operationSeq++
+        cancelAllTimers()
         deliberateDisconnect = true
         stopInternal(resetToIdle = true)
     }
 
     fun stopBrowsing() {
+        operationSeq++
+        cancelConnectTimeout()
         connectionsClient.stopAdvertising()
         connectionsClient.stopDiscovery()
         discoveredHosts.clear()
@@ -360,6 +536,14 @@ class NearbyConnectionManager(context: Context) {
         _localNotice.value = null
         if (_state.value is NearbyConnectionState.Error || _state.value is NearbyConnectionState.Disconnected) {
             _state.value = NearbyConnectionState.Idle
+        }
+    }
+
+    fun release() {
+        cancelAllTimers()
+        if (radioReceiverRegistered) {
+            runCatching { appContext.unregisterReceiver(radioStateReceiver) }
+            radioReceiverRegistered = false
         }
     }
 
@@ -389,6 +573,12 @@ class NearbyConnectionManager(context: Context) {
             )
             return false
         }
+        if (!refreshRadioStates()) {
+            _state.value = NearbyConnectionState.Error(
+                "Bluetooth and Wi-Fi are both turned off. Turn on at least one to host or join a Nearby game."
+            )
+            return false
+        }
         return true
     }
 
@@ -404,7 +594,7 @@ class NearbyConnectionManager(context: Context) {
     @Suppress("DEPRECATION")
     private fun friendlyStatusMessage(statusCode: Int, fallback: String): String = when (statusCode) {
         ConnectionsStatusCodes.STATUS_BLUETOOTH_ERROR ->
-            "Bluetooth error. Make sure Bluetooth is turned on and try again."
+            "Bluetooth error. Make sure Bluetooth or Wi-Fi is turned on and try again."
         ConnectionsStatusCodes.STATUS_ENDPOINT_IO_ERROR ->
             "Connection dropped while communicating with the nearby device. Please try again."
         ConnectionsStatusCodes.STATUS_CONNECTION_REJECTED ->

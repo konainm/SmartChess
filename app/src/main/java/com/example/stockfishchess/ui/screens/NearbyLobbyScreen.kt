@@ -110,6 +110,9 @@ fun NearbyLobbyScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val connectionState by connectionManager.state.collectAsState()
     val localNotice by connectionManager.localNotice.collectAsState()
+    val isBluetoothEnabled by connectionManager.isBluetoothEnabled.collectAsState()
+    val isWifiEnabled by connectionManager.isWifiEnabled.collectAsState()
+    val hasAnyRadio = isBluetoothEnabled || isWifiEnabled
 
     var selectedRole by rememberSaveable { mutableStateOf(LobbyRole.HOST) }
     var hasPermissions by remember { mutableStateOf(NearbyPermissions.hasAllPermissions(context)) }
@@ -125,10 +128,12 @@ fun NearbyLobbyScreen(
         }
     }
 
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, connectionManager) {
+        connectionManager.refreshRadioStates()
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasPermissions = NearbyPermissions.hasAllPermissions(context)
+                connectionManager.refreshRadioStates()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -259,13 +264,113 @@ fun NearbyLobbyScreen(
                 Spacer(modifier = Modifier.height(16.dp))
             }
 
+            // Radio Banner (ONLY shown when BOTH Bluetooth and Wi-Fi are turned off)
+            if (hasPermissions && !hasAnyRadio) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (colors.isDark) Color(0xFF3A1822) else Color(0xFFFFEBEE)
+                    ),
+                    border = BorderStroke(1.25.dp, Color(0xFFE57373))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp)
+                    ) {
+                        Text(
+                            text = "Bluetooth & Wi-Fi Are Off",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = if (colors.isDark) Color(0xFFFFCDD2) else Color(0xFFB71C1C)
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Turn on Bluetooth or Wi-Fi to discover and play with a nearby phone.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (colors.isDark) Color(0xFFFFE5E7) else Color(0xFF8E1B1B)
+                        )
+                        Spacer(modifier = Modifier.height(14.dp))
+                        val openBluetooth: () -> Unit = {
+                            onFeedback()
+                            runCatching { context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
+                                .onFailure { runCatching { context.startActivity(Intent(Settings.ACTION_SETTINGS)) } }
+                        }
+                        val openWifi: () -> Unit = {
+                            onFeedback()
+                            runCatching { context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }
+                                .onFailure { runCatching { context.startActivity(Intent(Settings.ACTION_SETTINGS)) } }
+                        }
+                        if (stackTwoColOptions) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                ElevatedButton(
+                                    onClick = openBluetooth,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.elevatedButtonColors(
+                                        containerColor = colors.buttonPrimaryBg,
+                                        contentColor = Color.White
+                                    ),
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                                ) {
+                                    Text("Bluetooth Settings", fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+                                }
+                                ElevatedButton(
+                                    onClick = openWifi,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.elevatedButtonColors(
+                                        containerColor = colors.buttonPrimaryBg,
+                                        contentColor = Color.White
+                                    ),
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                                ) {
+                                    Text("Wi-Fi Settings", fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                ElevatedButton(
+                                    onClick = openBluetooth,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.elevatedButtonColors(
+                                        containerColor = colors.buttonPrimaryBg,
+                                        contentColor = Color.White
+                                    ),
+                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                                ) {
+                                    Text("Bluetooth", fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+                                }
+                                ElevatedButton(
+                                    onClick = openWifi,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.elevatedButtonColors(
+                                        containerColor = colors.buttonPrimaryBg,
+                                        contentColor = Color.White
+                                    ),
+                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                                ) {
+                                    Text("Wi-Fi", fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+
             // Error / Disconnected / Declined Banner
             val bannerMessage = when (val s = connectionState) {
                 is NearbyConnectionState.Error -> s.message
                 is NearbyConnectionState.Disconnected -> s.reason
                 else -> localNotice
             }
-            if (bannerMessage != null) {
+            if (bannerMessage != null && (!hasPermissions || hasAnyRadio)) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
@@ -481,6 +586,21 @@ fun NearbyLobbyScreen(
                             title = "Connecting to ${s.peerName}...",
                             subtitle = "Establishing secure local link..."
                         )
+                        Spacer(modifier = Modifier.height(14.dp))
+                        ElevatedButton(
+                            onClick = {
+                                onFeedback()
+                                connectionManager.disconnect(notifyPeer = false)
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.elevatedButtonColors(
+                                containerColor = Color(0xFFB3261E),
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp)
+                        ) {
+                            Text("Cancel", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+                        }
                     }
 
                     is NearbyConnectionState.Connected -> {
@@ -502,10 +622,13 @@ fun NearbyLobbyScreen(
                                     connectionManager.startHosting(playerName.ifBlank { Build.MODEL })
                                 }
                             },
+                            enabled = !hasPermissions || hasAnyRadio,
                             shape = RoundedCornerShape(16.dp),
                             colors = ButtonDefaults.elevatedButtonColors(
                                 containerColor = colors.buttonPrimaryBg,
-                                contentColor = Color.White
+                                contentColor = Color.White,
+                                disabledContainerColor = colors.buttonDisabledBg,
+                                disabledContentColor = colors.buttonDisabledText
                             ),
                             modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)
                         ) {
@@ -568,6 +691,21 @@ fun NearbyLobbyScreen(
                             title = "Connected to ${s.peerName}",
                             subtitle = "Receiving game settings from host..."
                         )
+                        Spacer(modifier = Modifier.height(14.dp))
+                        ElevatedButton(
+                            onClick = {
+                                onFeedback()
+                                connectionManager.disconnect(notifyPeer = true)
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.elevatedButtonColors(
+                                containerColor = Color(0xFFB3261E),
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp)
+                        ) {
+                            Text("Cancel", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+                        }
                     }
 
                     else -> {
@@ -605,10 +743,13 @@ fun NearbyLobbyScreen(
                                     connectionManager.startDiscovering(playerName.ifBlank { Build.MODEL })
                                 }
                             },
+                            enabled = !hasPermissions || hasAnyRadio,
                             shape = RoundedCornerShape(16.dp),
                             colors = ButtonDefaults.elevatedButtonColors(
                                 containerColor = colors.buttonPrimaryBg,
-                                contentColor = Color.White
+                                contentColor = Color.White,
+                                disabledContainerColor = colors.buttonDisabledBg,
+                                disabledContentColor = colors.buttonDisabledText
                             ),
                             modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)
                         ) {

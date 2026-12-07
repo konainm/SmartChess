@@ -2,6 +2,7 @@ package com.example.stockfishchess.ui.screens
 
 import android.content.Intent
 import android.os.Build
+import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -69,6 +70,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.stockfishchess.online.OnlineConnectionManager
 import com.example.stockfishchess.online.OnlineConnectionState
 import com.example.stockfishchess.ui.components.AppBackButtonRow
@@ -95,14 +99,29 @@ fun OnlineLobbyScreen(
 ) {
     val colors = LocalAppColors.current
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val fontScale = LocalDensity.current.fontScale
     @Suppress("DEPRECATION")
     val clipboardManager = LocalClipboardManager.current
     val connectionState by connectionManager.state.collectAsState()
+    val isInternetAvailable by connectionManager.isInternetAvailable.collectAsState()
 
     var selectedRole by rememberSaveable { mutableStateOf(OnlineLobbyRole.HOST) }
     var joinCodeField by rememberSaveable(stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(""))
+    }
+
+    DisposableEffect(lifecycleOwner, connectionManager) {
+        connectionManager.refreshNetworkState()
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                connectionManager.refreshNetworkState()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     DisposableEffect(connectionManager) {
@@ -165,13 +184,74 @@ fun OnlineLobbyScreen(
 
             Spacer(modifier = Modifier.height(20.dp))
 
+            // Live No-Internet Banner
+            if (!isInternetAvailable) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (colors.isDark) Color(0xFF3A1822) else Color(0xFFFFEBEE)
+                    ),
+                    border = BorderStroke(1.25.dp, Color(0xFFE57373))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(cardPadding)
+                    ) {
+                        Text(
+                            text = "No Internet Connection",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = if (colors.isDark) Color(0xFFFFCDD2) else Color(0xFFB71C1C)
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Connect to Wi-Fi or mobile data to host or join an online match.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (colors.isDark) Color(0xFFFFE5E7) else Color(0xFF8E1B1B)
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        ElevatedButton(
+                            onClick = {
+                                onFeedback()
+                                val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                    Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
+                                } else {
+                                    Intent(Settings.ACTION_WIRELESS_SETTINGS)
+                                }
+                                runCatching { context.startActivity(intent) }
+                                    .onFailure {
+                                        runCatching { context.startActivity(Intent(Settings.ACTION_SETTINGS)) }
+                                    }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.elevatedButtonColors(
+                                containerColor = colors.buttonPrimaryBg,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 44.dp)
+                        ) {
+                            Text(
+                                text = "Network Settings",
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+
             // Error / Disconnected Banner
             val bannerMessage = when (val s = connectionState) {
                 is OnlineConnectionState.Error -> s.message
                 is OnlineConnectionState.Disconnected -> s.reason
                 else -> null
             }
-            if (bannerMessage != null) {
+            if (bannerMessage != null && isInternetAvailable) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
@@ -396,6 +476,28 @@ fun OnlineLobbyScreen(
                             subtitle = "Setting up your online match...",
                             cardPadding = cardPadding
                         )
+                        Spacer(modifier = Modifier.height(14.dp))
+                        ElevatedButton(
+                            onClick = {
+                                onFeedback()
+                                connectionManager.cancelHostingOrJoining()
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.elevatedButtonColors(
+                                containerColor = Color(0xFFB3261E),
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 54.dp)
+                        ) {
+                            Text(
+                                text = "Cancel",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center
+                            )
+                        }
                     }
 
                     is OnlineConnectionState.WaitingForGuest -> {
@@ -584,10 +686,13 @@ fun OnlineLobbyScreen(
                                 onFeedback()
                                 connectionManager.startHosting(playerName.ifBlank { Build.MODEL })
                             },
+                            enabled = isInternetAvailable,
                             shape = RoundedCornerShape(16.dp),
                             colors = ButtonDefaults.elevatedButtonColors(
                                 containerColor = colors.buttonPrimaryBg,
-                                contentColor = Color.White
+                                contentColor = Color.White,
+                                disabledContainerColor = colors.buttonDisabledBg,
+                                disabledContentColor = colors.buttonDisabledText
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -641,6 +746,28 @@ fun OnlineLobbyScreen(
                             subtitle = "Receiving game settings from host...",
                             cardPadding = cardPadding
                         )
+                        Spacer(modifier = Modifier.height(14.dp))
+                        ElevatedButton(
+                            onClick = {
+                                onFeedback()
+                                connectionManager.disconnect(notifyPeer = true)
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.elevatedButtonColors(
+                                containerColor = Color(0xFFB3261E),
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 54.dp)
+                        ) {
+                            Text(
+                                text = "Cancel",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center
+                            )
+                        }
                     }
 
                     else -> {
@@ -711,7 +838,7 @@ fun OnlineLobbyScreen(
                                     ),
                                     keyboardActions = KeyboardActions(
                                         onDone = {
-                                            if (isCodeReady) {
+                                            if (isCodeReady && isInternetAvailable) {
                                                 onFeedback()
                                                 connectionManager.joinRoom(
                                                     rawCode = joinCodeField.text,
@@ -770,7 +897,7 @@ fun OnlineLobbyScreen(
                                     playerName = playerName.ifBlank { Build.MODEL }
                                 )
                             },
-                            enabled = isCodeReady,
+                            enabled = isCodeReady && isInternetAvailable,
                             shape = RoundedCornerShape(16.dp),
                             colors = ButtonDefaults.elevatedButtonColors(
                                 containerColor = colors.buttonPrimaryBg,

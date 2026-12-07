@@ -5,6 +5,10 @@ All notable changes to **SmartChess** are documented in this file.
 ## [Unreleased] - 2026-12-07
 
 ### Added
+- **Online & Nearby Connectivity Safeguards**:
+  - Added live internet detection (`ConnectivityManager` + Firebase `.info/connected`) on the Online Multiplayer lobby with a **No Internet Connection** banner, quick **Network Settings** shortcut, and 12s room/handshake timeouts so users never wait indefinitely.
+  - Added live Bluetooth & Wi-Fi radio monitoring on the Nearby Multiplayer lobby: shows no error when at least one radio is on, surfaces a **Bluetooth & Wi-Fi Are Off** banner with quick Settings shortcuts only when both are off, and adds 15s connection/confirmation timeouts.
+  - Added a **Connection Lost** dialog during and after Online/Nearby matches offering **Stay & Review** or **Back to Lobby** (never automatically kicking players off the board).
 - **Interactive Pawn Promotion Picker**: Moving a pawn to the promotion rank now opens an anchored vertical 4-piece selector (Queen, Rook, Bishop, Knight) right over the promotion square, matching the promoting player's color, Light/Dark themes, flipped board state, and Local 2P piece orientation.
 - **History Review Safeguards in Live Games**:
   - Tapping the board while inspecting an earlier move during an active game now locks move input, triggers a double vibration, and displays a snackbar with a one-tap **Latest** button to jump back to the live position.
