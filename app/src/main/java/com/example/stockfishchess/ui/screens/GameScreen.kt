@@ -274,6 +274,7 @@ fun GameScreen(
     val isGameOver by viewModel.isGameOver.collectAsState()
     val isPassAndPlayResigned by viewModel.isPassAndPlayResigned.collectAsState()
     val gameOverMessage by viewModel.gameOverMessage.collectAsState()
+    val gameEndStampConsumed by viewModel.gameEndStampConsumed.collectAsState()
     val gameMode by viewModel.gameMode.collectAsState()
     val playerSide by viewModel.playerSide.collectAsState()
 
@@ -352,7 +353,7 @@ fun GameScreen(
     }
 
     val gameEndStampSpec: GameEndStampSpec? = when {
-        isReplayMode || !isGameOver -> null
+        isReplayMode || !isGameOver || gameEndStampConsumed -> null
         isCheckmate -> {
             val whiteWon = gameOverMessage.contains("White wins", ignoreCase = true)
             val localWon = when (gameMode) {
@@ -426,8 +427,8 @@ fun GameScreen(
     }
     val snackbarHostState = remember { SnackbarHostState() }
 
-    LaunchedEffect(isTimeout, isReplayMode) {
-        if (isTimeout && !isReplayMode) {
+    LaunchedEffect(isTimeout, isReplayMode, gameEndStampConsumed) {
+        if (isTimeout && !isReplayMode && !gameEndStampConsumed) {
             onNavigationOrUndo()
         }
     }
@@ -1013,10 +1014,12 @@ fun GameScreen(
                         },
                         onAnalyzeGame = {
                             selectedSquare = null
+                            viewModel.markGameEndStampConsumed()
                             onAnalyzeGame()
                         },
                         onBackToAnalysis = {
                             selectedSquare = null
+                            viewModel.markGameEndStampConsumed()
                             onBackToAnalysis()
                         },
                         onRequestRematch = onRequestRematch,
@@ -1281,10 +1284,12 @@ fun GameScreen(
                         },
                         onAnalyzeGame = {
                             selectedSquare = null
+                            viewModel.markGameEndStampConsumed()
                             onAnalyzeGame()
                         },
                         onBackToAnalysis = {
                             selectedSquare = null
+                            viewModel.markGameEndStampConsumed()
                             onBackToAnalysis()
                         },
                         onRequestRematch = onRequestRematch,
@@ -1331,7 +1336,10 @@ fun GameScreen(
         }
 
         if (gameEndStampSpec != null) {
-            GameEndStampOverlay(spec = gameEndStampSpec)
+            GameEndStampOverlay(
+                spec = gameEndStampSpec,
+                onDismiss = { viewModel.markGameEndStampConsumed() }
+            )
         }
 
         SnackbarHost(
@@ -3490,16 +3498,23 @@ private data class GameEndStampSpec(
  * final board stays unobstructed. Adapts to both Light and Dark themes and all Android font scales.
  */
 @Composable
-private fun GameEndStampOverlay(spec: GameEndStampSpec) {
+private fun GameEndStampOverlay(
+    spec: GameEndStampSpec,
+    onDismiss: () -> Unit
+) {
     val colors = LocalAppColors.current
+    val totalDurationMs = 3650
+    val fadeOutStartMs = 3180f
+    val fadeOutDurationMs = 470f
     val progress = remember(spec) { Animatable(0f) }
 
     LaunchedEffect(spec) {
         progress.snapTo(0f)
         progress.animateTo(
             targetValue = 1f,
-            animationSpec = tween(durationMillis = 1650, easing = LinearEasing)
+            animationSpec = tween(durationMillis = totalDurationMs, easing = LinearEasing)
         )
+        onDismiss()
     }
 
     val isVisible by remember { derivedStateOf { progress.value < 1f } }
@@ -3527,14 +3542,18 @@ private fun GameEndStampOverlay(spec: GameEndStampSpec) {
     }
 
     val t = progress.value
-    val elapsedMs = t * 1650f
+    val elapsedMs = t * totalDurationMs.toFloat()
     val inT = (elapsedMs / 180f).coerceIn(0f, 1f)
-    val outT = if (elapsedMs > 1180f) (1f - (elapsedMs - 1180f) / 470f).coerceIn(0f, 1f) else 1f
+    val outT = if (elapsedMs > fadeOutStartMs) {
+        (1f - (elapsedMs - fadeOutStartMs) / fadeOutDurationMs).coerceIn(0f, 1f)
+    } else {
+        1f
+    }
     val overallAlpha = inT * outT
 
     val easedIn = 1f - (1f - inT) * (1f - inT) * (1f - inT)
     val stampScale = 1.40f - 0.40f * easedIn
-    val liftDp = if (elapsedMs > 1180f) -20f * (1f - outT) else 0f
+    val liftDp = if (elapsedMs > fadeOutStartMs) -20f * (1f - outT) else 0f
     val tremorDp = if (spec.enableImpactPulse && elapsedMs in 70f..260f) {
         val decay = 1f - (elapsedMs - 70f) / 190f
         kotlin.math.sin((elapsedMs - 70f) * 0.11f) * 4f * decay
@@ -3549,7 +3568,13 @@ private fun GameEndStampOverlay(spec: GameEndStampSpec) {
     }
 
     Box(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss
+            ),
         contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {

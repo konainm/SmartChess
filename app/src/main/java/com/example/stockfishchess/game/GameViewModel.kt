@@ -89,6 +89,13 @@ class GameViewModel : ViewModel() {
     private val _gameOverMessage = MutableStateFlow("")
     val gameOverMessage: StateFlow<String> = _gameOverMessage.asStateFlow()
 
+    private val _gameEndStampConsumed = MutableStateFlow(false)
+    val gameEndStampConsumed: StateFlow<Boolean> = _gameEndStampConsumed.asStateFlow()
+
+    fun markGameEndStampConsumed() {
+        _gameEndStampConsumed.value = true
+    }
+
     // Nearby 2-player state
     private val _localPlayerName = MutableStateFlow("You")
     val localPlayerName: StateFlow<String> = _localPlayerName.asStateFlow()
@@ -230,6 +237,7 @@ class GameViewModel : ViewModel() {
         _isGameOver.value = false
         _isPassAndPlayResigned.value = false
         _gameOverMessage.value = ""
+        _gameEndStampConsumed.value = false
         _hintMove.value = null
         _queuedPreMove.value = null
 
@@ -539,6 +547,7 @@ class GameViewModel : ViewModel() {
         _isPassAndPlayResigned.value = false
         _isGameOver.value = false
         _gameOverMessage.value = ""
+        _gameEndStampConsumed.value = false
         if (_currentViewIndex.value != moves.size) {
             navigateToMove(moves.size)
         }
@@ -935,6 +944,7 @@ class GameViewModel : ViewModel() {
         _isGameOver.value = false
         _isPassAndPlayResigned.value = false
         _gameOverMessage.value = ""
+        _gameEndStampConsumed.value = false
         val importedSource = lastLoadedSavedGame?.takeIf { it.isImportedPgn }
         _hintMove.value = null
         _queuedPreMove.value = null
@@ -999,6 +1009,7 @@ class GameViewModel : ViewModel() {
             timerManager.switchTurn(currentBoard.sideToMove == Side.WHITE)
             _isGameOver.value = false
             _gameOverMessage.value = ""
+            _gameEndStampConsumed.value = false
         }
     }
 
