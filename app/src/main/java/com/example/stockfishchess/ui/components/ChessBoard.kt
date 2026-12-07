@@ -105,6 +105,7 @@ fun ChessBoard(
     }
 
     val moveProgress = remember { Animatable(1f) }
+    val promotionScale = remember { Animatable(1f) }
     var animatingMove by remember { mutableStateOf<Move?>(null) }
     var animatingPiece by remember { mutableStateOf(Piece.NONE) }
     var lastAnimatedKey by remember { mutableStateOf<String?>(null) }
@@ -126,8 +127,15 @@ fun ChessBoard(
         isBackwardStep -> Move(lastSeenMove!!.to, lastSeenMove!!.from)
         else -> null
     }
+    val pendingIsForwardPromotion = isForwardStep &&
+        lastMove != null &&
+        lastMove.promotion != Piece.NONE
     val pendingMovePiece = if (pendingAnimMove != null && pendingAnimMove.to != Square.NONE) {
-        board.getPiece(pendingAnimMove.to)
+        if (pendingIsForwardPromotion) {
+            if (lastMove!!.promotion.pieceSide == Side.WHITE) Piece.WHITE_PAWN else Piece.BLACK_PAWN
+        } else {
+            board.getPiece(pendingAnimMove.to)
+        }
     } else {
         Piece.NONE
     }
@@ -160,10 +168,18 @@ fun ChessBoard(
             backward -> Move(prevMove.to, prevMove.from)
             else -> null
         }
-        val pieceToAnimate = if (moveToAnimate != null && moveToAnimate.to != Square.NONE) {
+        val isForwardPromotion = forward &&
+            lastMove != null &&
+            lastMove.promotion != Piece.NONE
+        val landingPiece = if (moveToAnimate != null && moveToAnimate.to != Square.NONE) {
             board.getPiece(moveToAnimate.to)
         } else {
             Piece.NONE
+        }
+        val pieceToAnimate = if (isForwardPromotion && landingPiece != Piece.NONE) {
+            if (lastMove!!.promotion.pieceSide == Side.WHITE) Piece.WHITE_PAWN else Piece.BLACK_PAWN
+        } else {
+            landingPiece
         }
 
         if (currentMoveKey != lastAnimatedKey &&
@@ -173,15 +189,29 @@ fun ChessBoard(
             lastAnimatedKey = currentMoveKey
             animatingMove = moveToAnimate
             animatingPiece = pieceToAnimate
+            promotionScale.snapTo(1f)
             moveProgress.snapTo(0f)
             moveProgress.animateTo(
                 targetValue = 1f,
                 animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing)
             )
+            if (isForwardPromotion && landingPiece != Piece.NONE) {
+                animatingPiece = landingPiece
+                promotionScale.snapTo(0.75f)
+                promotionScale.animateTo(
+                    targetValue = 1.08f,
+                    animationSpec = tween(durationMillis = 65, easing = FastOutSlowInEasing)
+                )
+                promotionScale.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 55, easing = FastOutSlowInEasing)
+                )
+            }
             animatingMove = null
         } else {
             lastAnimatedKey = currentMoveKey
             animatingMove = null
+            promotionScale.snapTo(1f)
             moveProgress.snapTo(1f)
         }
     }
@@ -365,6 +395,9 @@ fun ChessBoard(
                     modifier = Modifier
                         .fillMaxSize(0.84f)
                         .graphicsLayer {
+                            val s = if (shouldStartAnimation) 1f else promotionScale.value
+                            scaleX = s
+                            scaleY = s
                             rotationZ = if (shouldRotateAnim) 180f else 0f
                         }
                 )
