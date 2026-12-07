@@ -1024,7 +1024,12 @@ class GameViewModel : ViewModel() {
         } else if (board.isDraw) {
             _isGameOver.value = true
             _queuedPreMove.value = null
-            _gameOverMessage.value = "Draw!"
+            _gameOverMessage.value = when {
+                board.isInsufficientMaterial -> "Draw! Insufficient material."
+                board.isRepetition -> "Draw! Threefold repetition."
+                board.halfMoveCounter >= 100 -> "Draw! 50-move rule."
+                else -> "Draw!"
+            }
             timerManager.stop()
         }
     }

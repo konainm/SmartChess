@@ -82,9 +82,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.platform.LocalDensity
@@ -319,33 +320,107 @@ fun GameScreen(
 
     val isCheckmate = isGameOver && gameOverMessage.startsWith("Checkmate")
     val isStalemate = isGameOver && gameOverMessage.startsWith("Stalemate")
+    val isDraw = isGameOver && (isStalemate || gameOverMessage.startsWith("Draw", ignoreCase = true))
     val isTimeout = isGameOver && gameOverMessage.startsWith("Time Out", ignoreCase = true)
     val isOpponentResignedWin = isNearbyMode && isGameOver && gameOverMessage.contains("resigned. You win!")
-    val localPlayerWonCheckmate = isCheckmate && when (gameMode) {
-        GameMode.TWO_PLAYER -> true
-        GameMode.ONE_PLAYER, GameMode.NEARBY_TWO_PLAYER, GameMode.ONLINE_TWO_PLAYER -> {
-            val expectedWinner = if (playerSide == Side.WHITE) "White" else "Black"
-            gameOverMessage.contains("$expectedWinner wins", ignoreCase = true)
+
+    fun resolveWinnerSubtitle(whiteWon: Boolean, localWon: Boolean): String {
+        val fallbackSideWinner = if (whiteWon) "White Wins" else "Black Wins"
+        return when (gameMode) {
+            GameMode.ONE_PLAYER -> if (localWon) "Player Wins" else "Engine Wins"
+            GameMode.TWO_PLAYER -> fallbackSideWinner
+            GameMode.NEARBY_TWO_PLAYER, GameMode.ONLINE_TWO_PLAYER -> {
+                if (localWon) {
+                    val named = localPlayerName.trim()
+                        .takeIf { it.isNotBlank() && !it.equals("You", ignoreCase = true) }
+                    if (named != null) "$named Wins" else fallbackSideWinner
+                } else {
+                    val named = opponentName.trim()
+                        .takeIf { it.isNotBlank() && !it.equals("Opponent", ignoreCase = true) }
+                    if (named != null) "$named Wins" else fallbackSideWinner
+                }
+            }
         }
     }
-    val shouldCelebrateWin = (localPlayerWonCheckmate || isOpponentResignedWin) && !isReplayMode
-    val shouldShowEndSnackbar = (isCheckmate || isTimeout || isOpponentResignedWin) && !isReplayMode
+
+    val gameEndStampSpec: GameEndStampSpec? = when {
+        isReplayMode || !isGameOver -> null
+        isCheckmate -> {
+            val whiteWon = gameOverMessage.contains("White wins", ignoreCase = true)
+            val localWon = when (gameMode) {
+                GameMode.TWO_PLAYER -> true
+                GameMode.ONE_PLAYER, GameMode.NEARBY_TWO_PLAYER, GameMode.ONLINE_TWO_PLAYER ->
+                    (playerSide == Side.WHITE && whiteWon) || (playerSide == Side.BLACK && !whiteWon)
+            }
+            val tone = if (gameMode == GameMode.TWO_PLAYER || localWon) {
+                GameEndStampTone.WIN
+            } else {
+                GameEndStampTone.DEFEAT
+            }
+            GameEndStampSpec(
+                title = "CHECKMATE",
+                subtitle = resolveWinnerSubtitle(whiteWon = whiteWon, localWon = localWon),
+                tone = tone,
+                enableImpactPulse = true
+            )
+        }
+        isTimeout -> {
+            val whiteWon = gameOverMessage.contains("White wins", ignoreCase = true)
+            val localWon = when (gameMode) {
+                GameMode.TWO_PLAYER -> true
+                GameMode.ONE_PLAYER, GameMode.NEARBY_TWO_PLAYER, GameMode.ONLINE_TWO_PLAYER ->
+                    (playerSide == Side.WHITE && whiteWon) || (playerSide == Side.BLACK && !whiteWon)
+            }
+            val title = when (gameMode) {
+                GameMode.ONE_PLAYER -> if (localWon) "ENGINE TIMED OUT" else "YOUR TIME'S UP"
+                GameMode.TWO_PLAYER -> if (whiteWon) "BLACK TIMED OUT" else "WHITE TIMED OUT"
+                GameMode.NEARBY_TWO_PLAYER, GameMode.ONLINE_TWO_PLAYER ->
+                    if (localWon) "OPPONENT TIMED OUT" else "YOUR TIME'S UP"
+            }
+            val tone = if (gameMode == GameMode.TWO_PLAYER || localWon) {
+                GameEndStampTone.WIN
+            } else {
+                GameEndStampTone.DEFEAT
+            }
+            GameEndStampSpec(
+                title = title,
+                subtitle = resolveWinnerSubtitle(whiteWon = whiteWon, localWon = localWon),
+                tone = tone,
+                enableImpactPulse = true
+            )
+        }
+        isOpponentResignedWin -> {
+            val whiteWon = playerSide == Side.WHITE
+            GameEndStampSpec(
+                title = "OPPONENT RESIGNED",
+                subtitle = resolveWinnerSubtitle(whiteWon = whiteWon, localWon = true),
+                tone = GameEndStampTone.WIN,
+                enableImpactPulse = false
+            )
+        }
+        isDraw -> {
+            val subtitle = when {
+                isStalemate -> "Stalemate"
+                gameOverMessage.contains("agreed", ignoreCase = true) -> "By Agreement"
+                gameOverMessage.contains("Insufficient", ignoreCase = true) -> "Insufficient Material"
+                gameOverMessage.contains("repetition", ignoreCase = true) -> "Threefold Repetition"
+                gameOverMessage.contains("50-move", ignoreCase = true) -> "50-Move Rule"
+                else -> "Game Drawn"
+            }
+            GameEndStampSpec(
+                title = "DRAW",
+                subtitle = subtitle,
+                tone = GameEndStampTone.DRAW,
+                enableImpactPulse = false
+            )
+        }
+        else -> null
+    }
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(isTimeout, isReplayMode) {
         if (isTimeout && !isReplayMode) {
             onNavigationOrUndo()
-        }
-    }
-
-    LaunchedEffect(shouldShowEndSnackbar, shouldCelebrateWin, gameOverMessage) {
-        if (shouldShowEndSnackbar) {
-            snackbarHostState.showSnackbar(
-                message = if (shouldCelebrateWin) "🎉 $gameOverMessage" else gameOverMessage,
-                duration = SnackbarDuration.Long
-            )
-        } else if (nearbyNotice == null) {
-            snackbarHostState.currentSnackbarData?.dismiss()
         }
     }
 
@@ -543,7 +618,7 @@ fun GameScreen(
         isReplayMode && currentOpeningName != null -> "Move $currentViewIndex/${moveHistory.size} • $currentOpeningName"
         isReplayMode -> "Move $currentViewIndex/${moveHistory.size}"
         isCheckmate -> gameOverMessage
-        isStalemate -> gameOverMessage
+        isDraw -> gameOverMessage
         isTimeout -> gameOverMessage
         isPassAndPlayResigned -> gameOverMessage
         isNearbyMode && peerDisconnected -> gameOverMessage.ifBlank { "$opponentName disconnected" }
@@ -768,7 +843,7 @@ fun GameScreen(
 
                     TurnStatusText(
                         statusText = statusText,
-                        isCheckmate = isCheckmate || isStalemate || isTimeout || isOpponentResignedWin || isPassAndPlayResigned,
+                        isCheckmate = isCheckmate || isDraw || isTimeout || isOpponentResignedWin || isPassAndPlayResigned,
                         isInCheck = isInCheck && !isGameOver,
                         isEngineThinking = isEngineThinking
                     )
@@ -1002,7 +1077,7 @@ fun GameScreen(
 
                     TurnStatusText(
                         statusText = statusText,
-                        isCheckmate = isCheckmate || isStalemate || isTimeout || isOpponentResignedWin || isPassAndPlayResigned,
+                        isCheckmate = isCheckmate || isDraw || isTimeout || isOpponentResignedWin || isPassAndPlayResigned,
                         isInCheck = isInCheck && !isGameOver,
                         isEngineThinking = isEngineThinking
                     )
@@ -1170,8 +1245,8 @@ fun GameScreen(
             }
         }
 
-        if (shouldCelebrateWin) {
-            PartyPopperOverlay()
+        if (gameEndStampSpec != null) {
+            GameEndStampOverlay(spec = gameEndStampSpec)
         }
 
         SnackbarHost(
@@ -1803,39 +1878,6 @@ fun GameScreen(
                     )
                 ) {
                     Text("Close", fontWeight = FontWeight.SemiBold)
-                }
-            }
-        )
-    }
-
-    if (isGameOver && !isCheckmate && !isStalemate && !isTimeout && !isNearbyMode && !isReplayMode && !isPassAndPlayResigned) {
-        AlertDialog(
-            onDismissRequest = { },
-            containerColor = colors.dialogBg,
-            titleContentColor = colors.textPrimary,
-            textContentColor = colors.textBody,
-            title = { Text("Game Over", fontWeight = FontWeight.Bold) },
-            text = { Text(gameOverMessage) },
-            dismissButton = {
-                TextButton(
-                    onClick = onBackToMenu,
-                    colors = ButtonDefaults.textButtonColors(contentColor = colors.accent)
-                ) {
-                    Text(if (isPlayPositionSession) "Back to Viewer" else "Back to Menu")
-                }
-            },
-            confirmButton = {
-                ElevatedButton(
-                    onClick = {
-                        selectedSquare = null
-                        onNewGame()
-                    },
-                    colors = ButtonDefaults.elevatedButtonColors(
-                        containerColor = colors.buttonPrimaryBg,
-                        contentColor = Color.White
-                    )
-                ) {
-                    Text("New Game")
                 }
             }
         )
@@ -3190,75 +3232,160 @@ private fun MoveHistoryCell(
     }
 }
 
-private data class ConfettiPiece(
-    val fromLeft: Boolean,
-    val vxFactor: Float,
-    val vyFactor: Float,
-    val spinDeg: Float,
-    val widthDp: Float,
-    val heightDp: Float,
-    val color: Color
+private enum class GameEndStampTone {
+    WIN,
+    DEFEAT,
+    DRAW
+}
+
+private data class GameEndStampSpec(
+    val title: String,
+    val subtitle: String,
+    val tone: GameEndStampTone,
+    val enableImpactPulse: Boolean = true
 )
 
+/**
+ * Clean, non-celebratory game-end stamp (Checkmate or Draw) that snaps into place over a subtle
+ * themed perimeter vignette, pulses in sync with checkmate haptics, and dissolves smoothly so the
+ * final board stays unobstructed. Adapts to both Light and Dark themes and all Android font scales.
+ */
 @Composable
-private fun PartyPopperOverlay() {
-    val progress = remember { Animatable(0f) }
-    val palette = remember {
-        listOf(
-            Color(0xFF8CF0FF),
-            Color(0xFFFFD54F),
-            Color(0xFFBA68C8),
-            Color(0xFFFF6E6E),
-            Color(0xFF69F0AE),
-            Color(0xFF4F7EFF)
-        )
-    }
-    val pieces = remember {
-        val rng = kotlin.random.Random(42)
-        List(44) { idx ->
-            val fromLeft = idx % 2 == 0
-            ConfettiPiece(
-                fromLeft = fromLeft,
-                vxFactor = (0.18f + rng.nextFloat() * 0.65f) * if (fromLeft) 1f else -1f,
-                vyFactor = -(0.65f + rng.nextFloat() * 0.55f),
-                spinDeg = (rng.nextFloat() - 0.5f) * 720f,
-                widthDp = 6f + rng.nextFloat() * 6f,
-                heightDp = 10f + rng.nextFloat() * 8f,
-                color = palette[idx % palette.size]
-            )
-        }
-    }
+private fun GameEndStampOverlay(spec: GameEndStampSpec) {
+    val colors = LocalAppColors.current
+    val progress = remember(spec) { Animatable(0f) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(spec) {
         progress.snapTo(0f)
         progress.animateTo(
             targetValue = 1f,
-            animationSpec = tween(durationMillis = 1250, easing = LinearEasing)
+            animationSpec = tween(durationMillis = 1650, easing = LinearEasing)
         )
     }
 
     val isVisible by remember { derivedStateOf { progress.value < 1f } }
-    if (isVisible) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val t = progress.value
-            val alpha = if (t > 0.7f) ((1f - t) / 0.3f).coerceIn(0f, 1f) else 1f
-            val gravity = size.height * 1.15f
-            val startY = size.height * 0.72f
+    if (!isVisible) return
 
-            pieces.forEach { p ->
-                val startX = if (p.fromLeft) size.width * 0.08f else size.width * 0.92f
-                val x = startX + p.vxFactor * size.width * t
-                val y = startY + p.vyFactor * size.height * t + 0.5f * gravity * t * t
-                val angle = p.spinDeg * t
-                val wPx = p.widthDp.dp.toPx()
-                val hPx = p.heightDp.dp.toPx()
-                rotate(degrees = angle, pivot = Offset(x, y)) {
-                    drawRect(
-                        color = p.color.copy(alpha = alpha),
-                        topLeft = Offset(x - wPx / 2f, y - hPx / 2f),
-                        size = Size(wPx, hPx)
-                    )
+    val borderColor = when (spec.tone) {
+        GameEndStampTone.DEFEAT -> if (colors.isDark) Color(0xFFFF5A5F) else Color(0xFFD32F2F)
+        GameEndStampTone.WIN -> colors.accent
+        GameEndStampTone.DRAW -> colors.activeCardBorder
+    }
+    val subtitleColor = when (spec.tone) {
+        GameEndStampTone.DEFEAT -> if (colors.isDark) Color(0xFFFF8A80) else Color(0xFFC62828)
+        GameEndStampTone.WIN -> if (colors.isDark) colors.accent else Color(0xFF1D4ED8)
+        GameEndStampTone.DRAW -> colors.textSecondary
+    }
+    val vignetteColor = when (spec.tone) {
+        GameEndStampTone.DEFEAT -> if (colors.isDark) Color(0xFFB71C1C) else Color(0xFFDC2626)
+        GameEndStampTone.WIN -> if (colors.isDark) colors.buttonPrimaryBg else colors.accent
+        GameEndStampTone.DRAW -> if (colors.isDark) Color(0xFF1E3A5F) else Color(0xFF475569)
+    }
+    val stampBg = if (colors.isDark) {
+        colors.cardBg.copy(alpha = 0.94f)
+    } else {
+        Color.White.copy(alpha = 0.96f)
+    }
+
+    val t = progress.value
+    val elapsedMs = t * 1650f
+    val inT = (elapsedMs / 180f).coerceIn(0f, 1f)
+    val outT = if (elapsedMs > 1180f) (1f - (elapsedMs - 1180f) / 470f).coerceIn(0f, 1f) else 1f
+    val overallAlpha = inT * outT
+
+    val easedIn = 1f - (1f - inT) * (1f - inT) * (1f - inT)
+    val stampScale = 1.40f - 0.40f * easedIn
+    val liftDp = if (elapsedMs > 1180f) -20f * (1f - outT) else 0f
+    val tremorDp = if (spec.enableImpactPulse && elapsedMs in 70f..260f) {
+        val decay = 1f - (elapsedMs - 70f) / 190f
+        kotlin.math.sin((elapsedMs - 70f) * 0.11f) * 4f * decay
+    } else {
+        0f
+    }
+
+    val maxVignetteAlpha = when (spec.tone) {
+        GameEndStampTone.DEFEAT -> if (colors.isDark) 0.44f else 0.24f
+        GameEndStampTone.WIN -> if (colors.isDark) 0.34f else 0.18f
+        GameEndStampTone.DRAW -> if (colors.isDark) 0.26f else 0.14f
+    }
+
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            var pulse = 0.55f
+            if (spec.enableImpactPulse) {
+                val beats = floatArrayOf(0f, 150f, 310f)
+                for (beat in beats) {
+                    val dt = (elapsedMs - beat) / 240f
+                    if (dt in 0f..1f) {
+                        pulse = maxOf(pulse, 0.55f + 0.45f * kotlin.math.sin(dt * kotlin.math.PI.toFloat()))
+                    }
                 }
+            }
+            val edgeAlpha = (maxVignetteAlpha * pulse * overallAlpha).coerceIn(0f, 1f)
+            if (edgeAlpha > 0.005f) {
+                val center = Offset(size.width / 2f, size.height / 2f)
+                val radius = maxOf(size.width, size.height) * 0.72f
+                drawRect(
+                    brush = Brush.radialGradient(
+                        0.0f to Color.Transparent,
+                        0.42f to Color.Transparent,
+                        1.0f to vignetteColor.copy(alpha = edgeAlpha),
+                        center = center,
+                        radius = radius
+                    ),
+                    size = size
+                )
+            }
+        }
+
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = stampBg,
+            border = BorderStroke(2.dp, borderColor),
+            shadowElevation = if (colors.isDark) 12.dp else 10.dp,
+            modifier = Modifier
+                .padding(horizontal = 24.dp)
+                .widthIn(min = 210.dp, max = 330.dp)
+                .graphicsLayer {
+                    scaleX = stampScale
+                    scaleY = stampScale
+                    alpha = overallAlpha
+                    translationX = tremorDp.dp.toPx()
+                    translationY = liftDp.dp.toPx()
+                }
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = spec.title,
+                    style = if (spec.title.length > 12) {
+                        MaterialTheme.typography.titleLarge
+                    } else {
+                        MaterialTheme.typography.headlineSmall
+                    },
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 1.2.sp,
+                    color = colors.textPrimary,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = spec.subtitle.uppercase(),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.9.sp,
+                    color = subtitleColor,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }

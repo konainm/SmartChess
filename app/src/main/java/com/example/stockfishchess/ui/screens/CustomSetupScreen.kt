@@ -49,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.platform.LocalContext
@@ -214,12 +215,13 @@ fun CustomSetupScreen(
     boardStyle: BoardStyle = BoardStyle.GREEN,
     onFeedback: () -> Unit = {},
     onBack: () -> Unit = {},
-    onStartGame: (fen: String, playerColor: Side, elo: Int) -> Unit
+    onStartGame: (fen: String, isEngineGame: Boolean, playerColor: Side, elo: Int) -> Unit
 ) {
     val colors = com.example.stockfishchess.ui.theme.LocalAppColors.current
     var board by rememberSaveable(stateSaver = BoardFenSaver) { mutableStateOf(Board().apply { clear() }) }
     var selectedPieceToPlace by rememberSaveable { mutableStateOf(Piece.WHITE_PAWN) }
     var sideToMove by rememberSaveable { mutableStateOf(Side.WHITE) }
+    var isEngineGame by rememberSaveable { mutableStateOf(true) }
     var isEngineNext by rememberSaveable { mutableStateOf(false) }
     var isFlipped by rememberSaveable { mutableStateOf(false) }
     var selectedElo by rememberSaveable { mutableFloatStateOf(3650f) }
@@ -317,6 +319,7 @@ fun CustomSetupScreen(
                         blackPieces = blackPieces,
                         selectedPieceToPlace = selectedPieceToPlace,
                         sideToMove = sideToMove,
+                        isEngineGame = isEngineGame,
                         isEngineNext = isEngineNext,
                         selectedElo = selectedElo,
                         onSelectPiece = {
@@ -325,6 +328,10 @@ fun CustomSetupScreen(
                         },
                         onSideToMoveChange = {
                             sideToMove = it
+                            onFeedback()
+                        },
+                        onIsEngineGameChange = {
+                            isEngineGame = it
                             onFeedback()
                         },
                         onIsEngineNextChange = {
@@ -354,8 +361,8 @@ fun CustomSetupScreen(
                                 onFeedback()
                             } else {
                                 val finalFen = buildCustomSetupFen(board, sideToMove)
-                                val playerColor = if (isEngineNext) sideToMove.flip() else sideToMove
-                                onStartGame(finalFen, playerColor, selectedElo.toInt())
+                                val playerColor = if (isEngineGame && isEngineNext) sideToMove.flip() else sideToMove
+                                onStartGame(finalFen, isEngineGame, playerColor, selectedElo.toInt())
                             }
                         }
                     )
@@ -420,6 +427,7 @@ fun CustomSetupScreen(
                         blackPieces = blackPieces,
                         selectedPieceToPlace = selectedPieceToPlace,
                         sideToMove = sideToMove,
+                        isEngineGame = isEngineGame,
                         isEngineNext = isEngineNext,
                         selectedElo = selectedElo,
                         onSelectPiece = {
@@ -428,6 +436,10 @@ fun CustomSetupScreen(
                         },
                         onSideToMoveChange = {
                             sideToMove = it
+                            onFeedback()
+                        },
+                        onIsEngineGameChange = {
+                            isEngineGame = it
                             onFeedback()
                         },
                         onIsEngineNextChange = {
@@ -457,8 +469,8 @@ fun CustomSetupScreen(
                                 onFeedback()
                             } else {
                                 val finalFen = buildCustomSetupFen(board, sideToMove)
-                                val playerColor = if (isEngineNext) sideToMove.flip() else sideToMove
-                                onStartGame(finalFen, playerColor, selectedElo.toInt())
+                                val playerColor = if (isEngineGame && isEngineNext) sideToMove.flip() else sideToMove
+                                onStartGame(finalFen, isEngineGame, playerColor, selectedElo.toInt())
                             }
                         }
                     )
@@ -622,10 +634,12 @@ private fun CustomSetupControls(
     blackPieces: List<Piece>,
     selectedPieceToPlace: Piece,
     sideToMove: Side,
+    isEngineGame: Boolean,
     isEngineNext: Boolean,
     selectedElo: Float,
     onSelectPiece: (Piece) -> Unit,
     onSideToMoveChange: (Side) -> Unit,
+    onIsEngineGameChange: (Boolean) -> Unit,
     onIsEngineNextChange: (Boolean) -> Unit,
     onFlipBoard: () -> Unit,
     onClearBoard: () -> Unit,
@@ -871,8 +885,8 @@ private fun CustomSetupControls(
                 .fillMaxWidth()
                 .padding(14.dp)
         ) {
-            val stackOptions = fontScale >= 1.25f || maxWidth < 260.dp
-            val chipWidth = if (maxWidth < 310.dp) 74.dp else 84.dp
+            val stackOptions = fontScale >= 1.25f || maxWidth < 275.dp
+            val chipWidth = if (maxWidth < 310.dp) 78.dp else 86.dp
 
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -889,9 +903,20 @@ private fun CustomSetupControls(
                 )
 
                 AdaptiveToggleRow(
+                    label = "Game Type",
+                    stacked = stackOptions,
+                    chipWidth = chipWidth,
+                    options = listOf(
+                        Triple("2 Player", !isEngineGame) { onIsEngineGameChange(false) },
+                        Triple("Engine", isEngineGame) { onIsEngineGameChange(true) }
+                    )
+                )
+
+                AdaptiveToggleRow(
                     label = "Who Moves Next",
                     stacked = stackOptions,
                     chipWidth = chipWidth,
+                    enabled = isEngineGame,
                     options = listOf(
                         Triple("Human", !isEngineNext) { onIsEngineNextChange(false) },
                         Triple("Engine", isEngineNext) { onIsEngineNextChange(true) }
@@ -905,7 +930,9 @@ private fun CustomSetupControls(
 
     // Engine Strength Card
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer { alpha = if (isEngineGame) 1f else 0.45f },
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = colors.cardBg),
         elevation = CardDefaults.cardElevation(defaultElevation = colors.cardElevation),
@@ -926,6 +953,7 @@ private fun CustomSetupControls(
             Slider(
                 value = selectedElo,
                 onValueChange = onEloChange,
+                enabled = isEngineGame,
                 valueRange = 500f..3650f,
                 steps = 62,
                 colors = sliderColors,
@@ -986,9 +1014,11 @@ private fun AdaptiveToggleRow(
     label: String,
     stacked: Boolean,
     chipWidth: Dp,
+    enabled: Boolean = true,
     options: List<Triple<String, Boolean, () -> Unit>>
 ) {
     val colors = com.example.stockfishchess.ui.theme.LocalAppColors.current
+    val labelColor = if (enabled) colors.textPrimary else colors.textSecondary.copy(alpha = 0.55f)
     if (stacked) {
         Column(
             modifier = Modifier.fillMaxWidth(),
@@ -998,7 +1028,7 @@ private fun AdaptiveToggleRow(
                 text = label,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
-                color = colors.textPrimary
+                color = labelColor
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1008,6 +1038,7 @@ private fun AdaptiveToggleRow(
                     UniformToggleChip(
                         label = optionLabel,
                         isSelected = isSelected,
+                        enabled = enabled,
                         onClick = onClick,
                         modifier = Modifier.weight(1f)
                     )
@@ -1024,7 +1055,7 @@ private fun AdaptiveToggleRow(
                 text = label,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
-                color = colors.textPrimary,
+                color = labelColor,
                 modifier = Modifier
                     .weight(1f)
                     .padding(end = 8.dp)
@@ -1034,6 +1065,7 @@ private fun AdaptiveToggleRow(
                     UniformToggleChip(
                         label = optionLabel,
                         isSelected = isSelected,
+                        enabled = enabled,
                         onClick = onClick,
                         modifier = Modifier.width(chipWidth)
                     )
@@ -1047,20 +1079,36 @@ private fun AdaptiveToggleRow(
 private fun UniformToggleChip(
     label: String,
     isSelected: Boolean,
+    enabled: Boolean = true,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = com.example.stockfishchess.ui.theme.LocalAppColors.current
+    val containerColor = when {
+        !enabled -> colors.chipUnselectedBg.copy(alpha = 0.5f)
+        isSelected -> colors.chipSelectedBg
+        else -> colors.chipUnselectedBg
+    }
+    val borderColor = when {
+        !enabled -> colors.chipUnselectedBorder.copy(alpha = 0.45f)
+        isSelected -> colors.chipSelectedBorder
+        else -> colors.chipUnselectedBorder
+    }
+    val contentColor = when {
+        !enabled -> colors.textSecondary.copy(alpha = 0.55f)
+        isSelected -> Color.White
+        else -> colors.textBody
+    }
     Surface(
         modifier = modifier
             .heightIn(min = 38.dp)
             .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick),
+            .clickable(enabled = enabled, onClick = onClick),
         shape = RoundedCornerShape(10.dp),
-        color = if (isSelected) colors.chipSelectedBg else colors.chipUnselectedBg,
+        color = containerColor,
         border = BorderStroke(
-            width = if (isSelected) 1.5.dp else 1.dp,
-            color = if (isSelected) colors.chipSelectedBorder else colors.chipUnselectedBorder
+            width = if (enabled && isSelected) 1.5.dp else 1.dp,
+            color = borderColor
         )
     ) {
         Box(
@@ -1070,8 +1118,8 @@ private fun UniformToggleChip(
             Text(
                 text = label,
                 style = MaterialTheme.typography.bodySmall,
-                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                color = if (isSelected) Color.White else colors.textBody,
+                fontWeight = if (enabled && isSelected) FontWeight.Bold else FontWeight.Medium,
+                color = contentColor,
                 maxLines = 1,
                 softWrap = false,
                 textAlign = TextAlign.Center

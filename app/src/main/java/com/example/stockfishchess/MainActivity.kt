@@ -431,7 +431,44 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                fun playCheckmateFeedback() {
+                    if (!hapticsEnabled) return
+                    val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                        vm?.defaultVibrator
+                    } else {
+                        @Suppress("DEPRECATION")
+                        getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                    }
+                    if (vibrator != null && vibrator.hasVibrator()) {
+                        val timings = longArrayOf(0L, 55L, 65L, 75L, 65L, 120L)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            val effect = if (vibrator.hasAmplitudeControl()) {
+                                VibrationEffect.createWaveform(
+                                    timings,
+                                    intArrayOf(0, 180, 0, 220, 0, 255),
+                                    -1
+                                )
+                            } else {
+                                VibrationEffect.createWaveform(timings, -1)
+                            }
+                            vibrator.vibrate(effect)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            vibrator.vibrate(timings, -1)
+                        }
+                    } else {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    }
+                }
+
                 fun playBoardMoveHaptic() {
+                    val isCheckmate = gameViewModel.isGameOver.value &&
+                        gameViewModel.gameOverMessage.value.startsWith("Checkmate")
+                    if (isCheckmate) {
+                        playCheckmateFeedback()
+                        return
+                    }
                     val currentBoard = gameViewModel.board.value
                     val isCheck = currentBoard.getKingSquare(currentBoard.sideToMove) != Square.NONE &&
                         currentBoard.isKingAttacked
@@ -1009,18 +1046,20 @@ class MainActivity : ComponentActivity() {
                                     boardStyle = boardStyle,
                                     onFeedback = { playMoveFeedback() },
                                     onBack = { navController.popBackStack() },
-                                    onStartGame = { fen, playerColor, elo ->
+                                    onStartGame = { fen, isEngineGame, playerColor, elo ->
                                         playMoveFeedback()
                                         clearSessionAnalysis()
                                         gameViewModel.startGame(
-                                            mode = GameMode.ONE_PLAYER,
+                                            mode = if (isEngineGame) GameMode.ONE_PLAYER else GameMode.TWO_PLAYER,
                                             timeMinutes = 0,
                                             playerColor = playerColor,
                                             customFen = fen,
                                             elo = elo
                                         )
                                         navController.navigate("game")
-                                        triggerEngineMoveIfNeeded()
+                                        if (isEngineGame) {
+                                            triggerEngineMoveIfNeeded()
+                                        }
                                     }
                                 )
                             }
