@@ -1,0 +1,30 @@
+# Changelog
+
+All notable changes to **SmartChess** are documented in this file.
+
+## [Unreleased] - 2026-12-07
+
+### Added
+- **Interactive Pawn Promotion Picker**: Moving a pawn to the promotion rank now opens an anchored vertical 4-piece selector (Queen, Rook, Bishop, Knight) right over the promotion square, matching the promoting player's color, Light/Dark themes, flipped board state, and Local 2P piece orientation.
+- **History Review Safeguards in Live Games**:
+  - Tapping the board while inspecting an earlier move during an active game now locks move input, triggers a double vibration, and displays a snackbar with a one-tap **Latest** button to jump back to the live position.
+  - Status banner and active clock indicators continue reflecting the live turn (e.g. `Your turn • Move 1/2`) while you inspect earlier moves.
+
+### Changed
+- **Unified Control Bar & Long-Press Navigation**:
+  - Removed the separate `|<` and `>|` buttons across all game modes; `<` and `>` now consistently support single-step taps and long-press jumps to the start/latest move everywhere (1P vs Engine, 2P Pass & Play, Custom Board, Nearby, Online, Game Viewer, Resigned, and Game Over).
+  - Enlarged `<` and `>` touch targets and matched all control bar buttons to uniform height (`44dp` min) and equal width, dynamically filling the available row space as buttons vary per mode, with **Resign** slightly wider.
+- **Standard Full-Move Numbering**:
+  - Updated user-facing move numbers and total move counts across the entire app (status banner, Game Viewer, Play This Position dialog, Move History dialog, Saved Games, Imported PGNs, and Game Analysis summaries) to standard full-move counting (1 full move = White's move + Black's reply; move 2 starts on White's 2nd move), including normalizing previously saved ply-based summaries on load.
+
+### Fixed
+- **Live History Review Freeze**: Fixed a bug where stepping back with `<` while Stockfish or a remote opponent was moving could truncate history and freeze the game. Incoming engine and remote moves now always record cleanly to the live board, clocks, and history without yanking the user away from the ply they are inspecting (even on game-ending moves), while firing the normal move/check/checkmate haptic and updating the status message above the board.
+- **Move List Navigation While Thinking**: Allowed tapping moves in the Move History list/dialog while Stockfish is calculating, and guarded Hint requests so arrows only apply to the latest live position.
+
+## [2026-12-06]
+
+### Added
+- **Unified Game-End Stamp Overlay**: Replaced legacy overlays/snackbars with Light/Dark-aware stamps for Checkmate, Timeouts (`YOUR TIME'S UP`, `OPPONENT TIMED OUT`, `ENGINE TIMED OUT`, `WHITE TIMED OUT`, `BLACK TIMED OUT`), Opponent Resignations (winner screen only), and Draws with exact reasons, plus escalating triple checkmate haptics.
+- **Custom Board Game Type Selector**: Added a `2 Player` / `Engine` toggle to Custom Board Setup.
+- **Online Multiplayer (Zero-Account Firebase)**: Added room-code Online 2-Player play with hardened Firebase Realtime Database rules and automatic peer reconnection/validation.
+- **Signed Release CI Pipeline**: Automated R8-optimized signed Release APK builds via GitHub Actions and GitHub Releases.

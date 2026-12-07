@@ -32,7 +32,7 @@ class SavedGamesAndPgnExportTest {
             initialFen = Constants.startStandardFENPosition,
             uciMoves = listOf("e2e4", "e7e5", "g1f3", "b8c6"),
             resultTag = "*",
-            statusSummary = "4 moves • White to move",
+            statusSummary = "2 moves • White to move",
             allowHints = true,
             pieceOrientation = BoardPieceOrientation.FACE_WHITE,
             whitePlayerName = "White",

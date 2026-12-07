@@ -25,6 +25,31 @@ data class MoveRecord(
 )
 
 object PgnFormatter {
+    fun startsWithBlack(initialFen: String?): Boolean {
+        val fen = initialFen?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        return fen.split(" ").getOrNull(1) == "b"
+    }
+
+    /**
+     * Converts a half-move (ply) count to standard full-move numbering where 1 full move
+     * represents a move by White and Black's reply:
+     * - White starts: 0 -> 0, 1 -> 1, 2 -> 1, 3 -> 2, 4 -> 2, ...
+     * - Black starts: 0 -> 0, 1 -> 1, 2 -> 2, 3 -> 2, 4 -> 3, ...
+     */
+    fun fullMoveCount(plyCount: Int, initialFen: String? = null): Int {
+        if (plyCount <= 0) return 0
+        return if (startsWithBlack(initialFen)) {
+            (plyCount / 2) + 1
+        } else {
+            (plyCount + 1) / 2
+        }
+    }
+
+    fun formatMoveCount(plyCount: Int, initialFen: String? = null): String {
+        val count = fullMoveCount(plyCount, initialFen)
+        return if (count == 1) "1 move" else "$count moves"
+    }
+
     fun formatMove(
         boardBeforeMove: Board,
         move: Move,

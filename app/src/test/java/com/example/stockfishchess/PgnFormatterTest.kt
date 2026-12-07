@@ -102,4 +102,26 @@ class PgnFormatterTest {
         val r1a4 = applyAndFormat(rankBoard, Move(Square.A1, Square.A4))
         assertEquals("R1a4", r1a4.san)
     }
+
+    @Test
+    fun countsFullMovesFromPliesForStandardAndBlackFirstGames() {
+        // Standard start (White first): 1 = W1/B1, 2 = W2/B2, 3 = W3/B3
+        assertEquals(0, PgnFormatter.fullMoveCount(0))
+        assertEquals(1, PgnFormatter.fullMoveCount(1))
+        assertEquals(1, PgnFormatter.fullMoveCount(2))
+        assertEquals(2, PgnFormatter.fullMoveCount(3))
+        assertEquals(2, PgnFormatter.fullMoveCount(4))
+        assertEquals(3, PgnFormatter.fullMoveCount(5))
+        assertEquals("1 move", PgnFormatter.formatMoveCount(1))
+        assertEquals("1 move", PgnFormatter.formatMoveCount(2))
+        assertEquals("2 moves", PgnFormatter.formatMoveCount(3))
+
+        // Custom FEN with Black to move first: 1 = B1, 2 = W2/B2, 3 = W3
+        val blackFirstFen = "4k3/8/8/8/8/8/4p3/4K3 b - - 0 1"
+        assertEquals(0, PgnFormatter.fullMoveCount(0, blackFirstFen))
+        assertEquals(1, PgnFormatter.fullMoveCount(1, blackFirstFen))
+        assertEquals(2, PgnFormatter.fullMoveCount(2, blackFirstFen))
+        assertEquals(2, PgnFormatter.fullMoveCount(3, blackFirstFen))
+        assertEquals(3, PgnFormatter.fullMoveCount(4, blackFirstFen))
+    }
 }

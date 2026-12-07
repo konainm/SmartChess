@@ -147,7 +147,13 @@ object SavedGamesCodec {
                 movesRaw.split(",").filter { it.isNotBlank() }.take(PgnImporter.MAX_PLIES)
             }
             val resultTag = PipeCodec.unescape(parts[11]).ifBlank { "*" }
-            val statusSummary = PipeCodec.unescape(parts[12]).ifBlank { "${uciMoves.size} moves" }
+            val formattedMoveCount = PgnFormatter.formatMoveCount(uciMoves.size, initialFen)
+            val rawSummary = PipeCodec.unescape(parts[12]).ifBlank { formattedMoveCount }
+            val statusSummary = if (uciMoves.size > 1 && rawSummary.contains("${uciMoves.size} moves")) {
+                rawSummary.replace("${uciMoves.size} moves", formattedMoveCount)
+            } else {
+                rawSummary
+            }
             val allowHints = parts[13] == "1"
             val pieceOrientation = runCatching { BoardPieceOrientation.valueOf(parts[14]) }
                 .getOrDefault(BoardPieceOrientation.FACE_WHITE)

@@ -338,19 +338,7 @@ class GameViewModel : ViewModel() {
             return null
         }
         if (_currentViewIndex.value < moves.size) {
-            moves.subList(_currentViewIndex.value, moves.size).clear()
-            moveRecordList.subList(_currentViewIndex.value, moveRecordList.size).clear()
-            fens.subList(_currentViewIndex.value + 1, fens.size).clear()
-            val targetFen = fens.last()
-            val updatedBoard = Board().apply { runCatching { loadFromFen(targetFen) } }
-            _board.value = updatedBoard
-            _moveHistory.value = moves.toList()
-            _moveRecords.value = moveRecordList.toList()
-            _currentViewIndex.value = moves.size
-            _displayedBoard.value = updatedBoard.clone()
-            _displayedBoardFen.value = targetFen
-            cachedTargetsFen = null
-            timerManager.switchTurn(updatedBoard.sideToMove == Side.WHITE)
+            navigateToMove(moves.size)
         }
         val newSide = _playerSide.value.flip()
         _playerSide.value = newSide
@@ -361,19 +349,15 @@ class GameViewModel : ViewModel() {
 
     fun makeMove(move: Move): Boolean {
         if (_isGameOver.value || _isReplayMode.value) return false
+        if (_currentViewIndex.value != moves.size) return false
 
-        val currentBoard = _board.value
+        val currentBoard = _board.value.clone()
 
         if (_gameMode.value.isRemoteMultiplayer) {
             if (_peerDisconnected.value) return false
-            if (_currentViewIndex.value != moves.size) return false
             if (currentBoard.sideToMove != _playerSide.value) return false
-        } else if (_currentViewIndex.value < moves.size) {
-            // If we are viewing a past move in offline modes and make a new move, truncate history
-            moves.subList(_currentViewIndex.value, moves.size).clear()
-            moveRecordList.subList(_currentViewIndex.value, moveRecordList.size).clear()
-            fens.subList(_currentViewIndex.value + 1, fens.size).clear()
-            currentBoard.loadFromFen(fens.last())
+        } else if (_gameMode.value == GameMode.ONE_PLAYER) {
+            if (currentBoard.sideToMove != _playerSide.value) return false
         }
 
         val legalMoves = try {
@@ -417,6 +401,47 @@ class GameViewModel : ViewModel() {
         return false
     }
 
+    fun applyEngineMove(move: Move): Boolean {
+        if (_gameMode.value != GameMode.ONE_PLAYER || _isGameOver.value || _isReplayMode.value) return false
+
+        val currentBoard = _board.value.clone()
+        if (currentBoard.sideToMove == _playerSide.value) return false
+
+        val legalMoves = try {
+            MoveGenerator.generateLegalMoves(currentBoard)
+        } catch (e: Exception) {
+            if (BuildConfig.DEBUG) android.util.Log.e("GameViewModel", "Error generating legal moves for engine move", e)
+            emptyList()
+        }
+        if (!legalMoves.contains(move)) return false
+
+        val wasViewingLatest = _currentViewIndex.value == moves.size
+        val boardBefore = currentBoard.clone()
+        currentBoard.doMove(move)
+        val record = PgnFormatter.formatMove(boardBefore, move, legalMoves, currentBoard)
+        moves.add(move)
+        moveRecordList.add(record)
+        fens.add(currentBoard.fen)
+
+        _board.value = currentBoard.clone()
+        _moveHistory.value = moves.toList()
+        _moveRecords.value = moveRecordList.toList()
+        if (wasViewingLatest) {
+            _currentViewIndex.value = moves.size
+            _displayedBoard.value = currentBoard.clone()
+            _displayedBoardFen.value = fens.last()
+            cachedTargetsFen = null
+        }
+        _hintMove.value = null
+        _pendingDrawOfferFromOpponent.value = false
+        _drawOfferSent.value = false
+
+        timerManager.onMoveCompleted(boardBefore.sideToMove)
+
+        checkGameOver(currentBoard)
+        return true
+    }
+
     fun applyRemoteMove(
         uci: String,
         expectedMoveNumber: Int,
@@ -426,7 +451,7 @@ class GameViewModel : ViewModel() {
         if (!_gameMode.value.isRemoteMultiplayer || _isGameOver.value) return false
         if (expectedMoveNumber != moves.size + 1) return false
 
-        val currentBoard = _board.value
+        val currentBoard = _board.value.clone()
         if (currentBoard.sideToMove == _playerSide.value) return false
 
         val move = NearbyProtocol.parseUciMove(uci, currentBoard.sideToMove) ?: return false
@@ -438,6 +463,7 @@ class GameViewModel : ViewModel() {
         }
         if (!legalMoves.contains(move)) return false
 
+        val wasViewingLatest = _currentViewIndex.value == moves.size
         val boardBefore = currentBoard.clone()
         currentBoard.doMove(move)
         val record = PgnFormatter.formatMove(boardBefore, move, legalMoves, currentBoard)
@@ -448,10 +474,12 @@ class GameViewModel : ViewModel() {
         _board.value = currentBoard.clone()
         _moveHistory.value = moves.toList()
         _moveRecords.value = moveRecordList.toList()
-        _currentViewIndex.value = moves.size
-        _displayedBoard.value = currentBoard.clone()
-        _displayedBoardFen.value = fens.last()
-        cachedTargetsFen = null
+        if (wasViewingLatest) {
+            _currentViewIndex.value = moves.size
+            _displayedBoard.value = currentBoard.clone()
+            _displayedBoardFen.value = fens.last()
+            cachedTargetsFen = null
+        }
         _hintMove.value = null
         _pendingDrawOfferFromOpponent.value = false
         _drawOfferSent.value = false
@@ -639,12 +667,11 @@ class GameViewModel : ViewModel() {
     fun createSavedGameSnapshot(customTitle: String? = null): SavedGame {
         val (whiteName, blackName) = getPlayerDisplayNames()
         val initialFen = fens.firstOrNull() ?: lastCustomFen ?: Constants.startStandardFENPosition
-        val moveCount = moves.size
         val summary = if (_isGameOver.value && _gameOverMessage.value.isNotBlank()) {
             _gameOverMessage.value
         } else {
             val turnName = if (_board.value.sideToMove == Side.WHITE) "White" else "Black"
-            val moveLabel = if (moveCount == 1) "1 move" else "$moveCount moves"
+            val moveLabel = PgnFormatter.formatMoveCount(moves.size, initialFen)
             "$moveLabel • $turnName to move"
         }
         return SavedGame(
@@ -744,7 +771,7 @@ class GameViewModel : ViewModel() {
             } else if (_isReplayMode.value && loaded != null) {
                 loaded.statusSummary
             } else {
-                "${uciMoves.size} moves"
+                PgnFormatter.formatMoveCount(uciMoves.size, initialFen)
             },
             isEngineGame = isEngineGame,
             engineSide = engineSide,

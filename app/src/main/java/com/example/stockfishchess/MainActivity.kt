@@ -462,6 +462,28 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                fun playDoubleVibrationFeedback() {
+                    if (!hapticsEnabled) return
+                    val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                        vm?.defaultVibrator
+                    } else {
+                        @Suppress("DEPRECATION")
+                        getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                    }
+                    if (vibrator != null && vibrator.hasVibrator()) {
+                        val pattern = longArrayOf(0L, 35L, 55L, 35L)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1))
+                        } else {
+                            @Suppress("DEPRECATION")
+                            vibrator.vibrate(pattern, -1)
+                        }
+                    } else {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    }
+                }
+
                 fun playBoardMoveHaptic() {
                     val isCheckmate = gameViewModel.isGameOver.value &&
                         gameViewModel.gameOverMessage.value.startsWith("Checkmate")
@@ -486,10 +508,8 @@ class MainActivity : ComponentActivity() {
                     ) {
                         return
                     }
-                    val currentBoard = gameViewModel.board.value
-                    if (currentBoard.sideToMove != gameViewModel.playerSide.value &&
-                        gameViewModel.currentViewIndex.value == gameViewModel.moveHistory.value.size
-                    ) {
+                    val currentBoard = gameViewModel.board.value.clone()
+                    if (currentBoard.sideToMove != gameViewModel.playerSide.value) {
                         stockfishEngine.stop()
                         isEngineThinking = true
                         val tokenAtLaunch = searchToken
@@ -522,7 +542,7 @@ class MainActivity : ComponentActivity() {
                                         navController.currentDestination?.route == "game"
                                     ) {
                                         val move = NearbyProtocol.parseUciMove(bestMoveStr, currentBoard.sideToMove)
-                                        if (move != null && gameViewModel.makeMove(move)) {
+                                        if (move != null && gameViewModel.applyEngineMove(move)) {
                                             playBoardMoveHaptic()
                                             if (latestPreMoveEnabled && gameViewModel.queuedPreMove.value != null) {
                                                 kotlinx.coroutines.delay(120L)
@@ -1390,6 +1410,9 @@ class MainActivity : ComponentActivity() {
                                     onNavigationOrUndo = {
                                         playMoveFeedback()
                                     },
+                                    onBlockedPastMoveTap = {
+                                        playDoubleVibrationFeedback()
+                                    },
                                     onUndoMove = {
                                         playMoveFeedback()
                                         if (isEngineThinking) {
@@ -1531,26 +1554,33 @@ class MainActivity : ComponentActivity() {
                                         gameViewModel.dismissIncomingRematch()
                                     },
                                     onHintRequested = {
-                                        playMoveFeedback()
-                                        stockfishEngine.stop()
-                                        isEngineThinking = true
-                                        scope.launch {
-                                            val started = stockfishEngine.start()
-                                            if (started) {
-                                                val bestMoveStr = stockfishEngine.getBestMove(
-                                                    fen = gameViewModel.board.value.fen,
-                                                    elo = 3650,
-                                                    isUnlimited = true,
-                                                    maxThinkTimeMs = 1000L
-                                                )
-                                                if (bestMoveStr != null) {
-                                                    val move = NearbyProtocol.parseUciMove(bestMoveStr, gameViewModel.board.value.sideToMove)
-                                                    if (move != null) {
-                                                        gameViewModel.setHintMove(move)
+                                        if (gameViewModel.currentViewIndex.value == gameViewModel.moveHistory.value.size) {
+                                            playMoveFeedback()
+                                            val hintFen = gameViewModel.board.value.fen
+                                            val hintSide = gameViewModel.board.value.sideToMove
+                                            stockfishEngine.stop()
+                                            isEngineThinking = true
+                                            scope.launch {
+                                                val started = stockfishEngine.start()
+                                                if (started) {
+                                                    val bestMoveStr = stockfishEngine.getBestMove(
+                                                        fen = hintFen,
+                                                        elo = 3650,
+                                                        isUnlimited = true,
+                                                        maxThinkTimeMs = 1000L
+                                                    )
+                                                    if (bestMoveStr != null &&
+                                                        gameViewModel.board.value.fen == hintFen &&
+                                                        gameViewModel.currentViewIndex.value == gameViewModel.moveHistory.value.size
+                                                    ) {
+                                                        val move = NearbyProtocol.parseUciMove(bestMoveStr, hintSide)
+                                                        if (move != null) {
+                                                            gameViewModel.setHintMove(move)
+                                                        }
                                                     }
                                                 }
+                                                isEngineThinking = false
                                             }
-                                            isEngineThinking = false
                                         }
                                     }
                                 )

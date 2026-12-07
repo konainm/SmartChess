@@ -137,8 +137,7 @@ object PgnImporter {
             else -> "*"
         }
 
-        val moveCount = parsedUciMoves.size
-        val moveLabel = if (moveCount == 1) "1 move" else "$moveCount moves"
+        val moveLabel = PgnFormatter.formatMoveCount(parsedUciMoves.size, initialFen)
         val statusSummary = when {
             board.isMated -> {
                 val winner = if (board.sideToMove == Side.WHITE) "Black" else "White"
