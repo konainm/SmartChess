@@ -1,8 +1,8 @@
 # SmartChess
 
-[![Version](https://img.shields.io/badge/version-1.0.0-blue.svg)](https://github.com/konainm/SmartChess/releases)
-[![Android](https://img.shields.io/badge/Android-7.0%2B-3DDC84.svg)](https://github.com/konainm/SmartChess/releases/latest)
-[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+[![Version](https://img.shields.io/badge/version-1.0.0-blue)](https://github.com/konainm/SmartChess/releases)
+[![Android](https://img.shields.io/badge/Android-7.0%2B-3DDC84?logo=android&logoColor=white)](https://github.com/konainm/SmartChess/releases/latest)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue)](LICENSE)
 
 An offline-first Android chess app built with Jetpack Compose and an embedded native C++ **Stockfish 19** engine running on-device via JNI — featuring zero-account Online Multiplayer, offline Nearby Multiplayer, Local Pass & Play, Custom Board Setup, and a 10-tier Stockfish Game Analysis report.
 
