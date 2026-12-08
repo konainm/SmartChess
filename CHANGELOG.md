@@ -2,7 +2,7 @@
 
 All notable changes to **SmartChess** are documented in this file.
 
-## [Unreleased] - 2026-12-07
+## [1.0.0] - 2026-12-07
 
 ### Added
 - **Online & Nearby Connectivity Safeguards**:
