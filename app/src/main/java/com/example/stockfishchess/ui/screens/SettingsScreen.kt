@@ -344,7 +344,7 @@ fun SettingsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                             Text("Sound Feedback", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary, fontWeight = FontWeight.SemiBold)
-                            Text("Subtle wood and chess clock sounds on moves and game events.", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                            Text("Subtle sounds for moves and game events.", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
                         }
                         Switch(
                             checked = localSoundFeedbackEnabled,
