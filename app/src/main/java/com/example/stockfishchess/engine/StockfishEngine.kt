@@ -15,6 +15,25 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.exp
 
+/**
+ * Stockfish 19 native UCI_ShowWDL output: permille integers (W + D + L == 1000),
+ * normalized to White's perspective inside [EngineEvaluation].
+ */
+data class Wdl(
+    val win: Int,
+    val draw: Int,
+    val loss: Int
+) {
+    /** Expected points in [0.0, 1.0]. */
+    fun expectedPoints(): Double = ((win + 0.5 * draw) / 1000.0).coerceIn(0.0, 1.0)
+
+    /** Win percentage in [0.0, 100.0]. */
+    fun winPercent(): Double = expectedPoints() * 100.0
+
+    /** Flips perspective between White and Black. */
+    fun flipped(): Wdl = Wdl(win = loss, draw = draw, loss = win)
+}
+
 data class EngineEvaluation(
     val whiteCentipawns: Int? = null,
     val mateInMovesForWhite: Int? = null,
@@ -22,32 +41,51 @@ data class EngineEvaluation(
     val isTerminalBlackWin: Boolean = false,
     val bestMoveUci: String? = null,
     val secondWhiteCentipawns: Int? = null,
-    val secondMateInMovesForWhite: Int? = null
+    val secondMateInMovesForWhite: Int? = null,
+    val whiteWdl: Wdl? = null,
+    val secondWhiteWdl: Wdl? = null,
+    val pvUci: List<String> = emptyList()
 ) {
     /**
-     * Pure Expected Points (0.00 = guaranteed Black win, 0.50 = equal, 1.00 = guaranteed White win)
-     * using the standard logistic win-probability curve.
+     * Expected Points (0.00 = guaranteed Black win, 0.50 = equal, 1.00 = guaranteed White win).
+     * Defaults to Lichess's human-calibrated logistic sigmoid (clamped to ±1000 cp) to match
+     * Lichess's accuracy curve and prevent Stockfish 19's steeper 3650-Elo LTC WDL cliff from
+     * over-penalizing normal human inaccuracies. Native WDL can still be queried explicitly via
+     * [preferNativeWdl] = true or when only WDL is populated.
      */
-    fun whiteExpectedPoints(): Double {
+    fun whiteExpectedPoints(preferNativeWdl: Boolean = false): Double {
         if (isTerminalWhiteWin) return 1.0
         if (isTerminalBlackWin) return 0.0
         if (mateInMovesForWhite != null) {
             return if (mateInMovesForWhite >= 0) 1.0 else 0.0
         }
-        val cp = (whiteCentipawns ?: 0).coerceIn(-3000, 3000)
-        return (1.0 / (1.0 + exp(-0.00368208 * cp))).coerceIn(0.0, 1.0)
+        if ((preferNativeWdl || whiteCentipawns == null) && whiteWdl != null) {
+            return whiteWdl.expectedPoints()
+        }
+        val cp = (whiteCentipawns ?: 0).coerceIn(-LICHESS_CP_CAP, LICHESS_CP_CAP)
+        return (0.5 + 0.5 * (2.0 / (1.0 + exp(LICHESS_MULTIPLIER * cp)) - 1.0)).coerceIn(0.0, 1.0)
     }
+
+    /**
+     * Win% in [0.0, 100.0] from White's perspective.
+     */
+    fun whiteWinPercent(preferNativeWdl: Boolean = false): Double =
+        whiteExpectedPoints(preferNativeWdl) * 100.0
 
     /**
      * Expected Points for the engine's 2nd-best move (from MultiPV=2), or `null` if unavailable
      * (e.g., only 1 legal move or legacy single-PV cache entry).
      */
-    fun secondWhiteExpectedPoints(): Double? {
+    fun secondWhiteExpectedPoints(preferNativeWdl: Boolean = false): Double? {
         if (secondMateInMovesForWhite != null) {
             return if (secondMateInMovesForWhite >= 0) 1.0 else 0.0
         }
+        if ((preferNativeWdl || secondWhiteCentipawns == null) && secondWhiteWdl != null) {
+            return secondWhiteWdl.expectedPoints()
+        }
         val cp = secondWhiteCentipawns ?: return null
-        return (1.0 / (1.0 + exp(-0.00368208 * cp.coerceIn(-3000, 3000)))).coerceIn(0.0, 1.0)
+        return (0.5 + 0.5 * (2.0 / (1.0 + exp(LICHESS_MULTIPLIER * cp.coerceIn(-LICHESS_CP_CAP, LICHESS_CP_CAP))) - 1.0))
+            .coerceIn(0.0, 1.0)
     }
 
     fun whiteAdvantageFraction(): Float {
@@ -84,11 +122,38 @@ data class EngineEvaluation(
     }
 
     companion object {
+        private const val LICHESS_MULTIPLIER = -0.00368208
+        private const val LICHESS_CP_CAP = 1000
+
+        private fun parseWdlCsv(raw: String?, isBlackToMove: Boolean): Wdl? {
+            if (raw.isNullOrBlank()) return null
+            val parts = raw.trim().split(",")
+            if (parts.size != 3) return null
+            val w = parts[0].toIntOrNull() ?: return null
+            val d = parts[1].toIntOrNull() ?: return null
+            val l = parts[2].toIntOrNull() ?: return null
+            if (w < 0 || d < 0 || l < 0 || (w + d + l) <= 0) return null
+            val stmWdl = Wdl(win = w, draw = d, loss = l)
+            return if (isBlackToMove) stmWdl.flipped() else stmWdl
+        }
+
+        private fun parsePvCsv(raw: String?): List<String> {
+            if (raw.isNullOrBlank()) return emptyList()
+            return raw.trim()
+                .split(",")
+                .map { it.trim().lowercase() }
+                .filter { it.length in 4..5 }
+        }
+
         fun parseNativeScore(raw: String, isBlackToMove: Boolean): EngineEvaluation? {
             val segments = raw.split("|")
             val scoreSegment = segments.firstOrNull() ?: return null
+            val pvList = parsePvCsv(segments.getOrNull(5))
             val bestMove = segments.getOrNull(1)?.trim()?.lowercase()?.takeIf { it.length in 4..5 }
+                ?: pvList.firstOrNull()
             val secondSegment = segments.getOrNull(2)?.trim().orEmpty()
+            val primaryWdl = parseWdlCsv(segments.getOrNull(3), isBlackToMove)
+            val secondWdl = parseWdlCsv(segments.getOrNull(4), isBlackToMove)
             val parts = scoreSegment.split(":")
             if (parts.size != 2) return null
             val value = parts[1].toIntOrNull() ?: return null
@@ -114,7 +179,10 @@ data class EngineEvaluation(
                     whiteCentipawns = value * sign,
                     bestMoveUci = bestMove,
                     secondWhiteCentipawns = secondCp,
-                    secondMateInMovesForWhite = secondMate
+                    secondMateInMovesForWhite = secondMate,
+                    whiteWdl = primaryWdl,
+                    secondWhiteWdl = secondWdl,
+                    pvUci = pvList
                 )
                 "mate" -> {
                     if (value == 0) {
@@ -123,14 +191,20 @@ data class EngineEvaluation(
                             isTerminalBlackWin = !isBlackToMove,
                             bestMoveUci = bestMove,
                             secondWhiteCentipawns = secondCp,
-                            secondMateInMovesForWhite = secondMate
+                            secondMateInMovesForWhite = secondMate,
+                            whiteWdl = primaryWdl,
+                            secondWhiteWdl = secondWdl,
+                            pvUci = pvList
                         )
                     } else {
                         EngineEvaluation(
                             mateInMovesForWhite = value * sign,
                             bestMoveUci = bestMove,
                             secondWhiteCentipawns = secondCp,
-                            secondMateInMovesForWhite = secondMate
+                            secondMateInMovesForWhite = secondMate,
+                            whiteWdl = primaryWdl,
+                            secondWhiteWdl = secondWdl,
+                            pvUci = pvList
                         )
                     }
                 }
@@ -151,6 +225,7 @@ class StockfishEngine(private val context: Context) {
         private var nativeLibsLoaded = false
 
         private val nextOwnerId = AtomicLong(1L)
+        private val nextPoolId = AtomicLong(1L)
 
         @Synchronized
         private fun ensureNativeLibrariesLoaded() {
@@ -180,7 +255,28 @@ class StockfishEngine(private val context: Context) {
         isUnlimited: Boolean,
         maxThinkTimeMs: Long
     ): String?
-    private external fun nativeEvaluatePosition(fen: String, maxThinkTimeMs: Long): String?
+    private external fun nativePrepareAnalysis(hashMB: Int)
+    private external fun nativeOpenAnalysisPool(poolId: Long, hashMB: Int): Int
+    private external fun nativeStopAnalysisPool(poolId: Long)
+    private external fun nativeCloseAnalysisPool(poolId: Long)
+    private external fun nativeEvaluateOnWorker(
+        poolId: Long,
+        workerIndex: Int,
+        startFen: String,
+        movesSpaceSeparated: String,
+        maxDepth: Int,
+        maxNodes: Long,
+        hashMB: Int,
+        clearHashBefore: Boolean
+    ): String?
+    private external fun nativeEvaluatePosition(
+        startFen: String,
+        movesSpaceSeparated: String,
+        maxDepth: Int,
+        maxNodes: Long,
+        hashMB: Int,
+        clearHashBefore: Boolean
+    ): String?
     private external fun nativeStop()
     private external fun nativeDestroy(ownerId: Long)
 
@@ -253,13 +349,93 @@ class StockfishEngine(private val context: Context) {
         move
     }
 
+    suspend fun prepareDeterministicAnalysis(hashMB: Int = 64) = withContext(Dispatchers.IO) {
+        if (!isNativeEngineAlive() && !start()) return@withContext
+        nativePrepareAnalysis(hashMB)
+    }
+
+    /**
+     * Opens a generation-isolated parallel pool of independent single-threaded (`Threads = 1`)
+     * Stockfish 19 workers sized safely for the device's RAM & CPU cores (up to 4 workers on
+     * 10GB+ devices). Returns `(poolId, workerCount)`.
+     */
+    suspend fun openAnalysisPool(hashMB: Int = 16): Pair<Long, Int> = withContext(Dispatchers.IO) {
+        if (!isNativeEngineAlive() && !start()) return@withContext (0L to 0)
+        val poolId = nextPoolId.getAndIncrement()
+        poolId to nativeOpenAnalysisPool(poolId, hashMB)
+    }
+
+    /**
+     * Signals all workers belonging to [poolId] (or any active pool when `0L`) to stop immediately.
+     */
+    fun stopAnalysisPool(poolId: Long = 0L) {
+        if (isNativeEngineAlive()) {
+            nativeStopAnalysisPool(poolId)
+        }
+    }
+
+    /**
+     * Stops and destroys all temporary analysis workers created by [openAnalysisPool],
+     * immediately releasing their native memory while keeping the primary engine alive.
+     */
+    suspend fun closeAnalysisPool(poolId: Long = 0L) = withContext(Dispatchers.IO) {
+        if (isNativeEngineAlive()) {
+            nativeCloseAnalysisPool(poolId)
+        }
+    }
+
+    suspend fun evaluatePositionOnWorker(
+        poolId: Long,
+        workerIndex: Int,
+        fen: String,
+        startFen: String = fen,
+        uciMovesUpToPosition: List<String> = emptyList(),
+        maxDepth: Int = 18,
+        maxNodes: Long = 750_000L,
+        hashMB: Int = 32,
+        clearHashBefore: Boolean = false
+    ): EngineEvaluation? = withContext(Dispatchers.IO) {
+        if (poolId <= 0L) return@withContext null
+        if (!FenValidator.isStructurallyValid(fen)) return@withContext null
+        if (!FenValidator.isStructurallyValid(startFen)) return@withContext null
+        if (!isNativeEngineAlive()) return@withContext null
+        val movesArg = if (uciMovesUpToPosition.isEmpty()) "" else uciMovesUpToPosition.joinToString(" ")
+        val raw = nativeEvaluateOnWorker(
+            poolId = poolId,
+            workerIndex = workerIndex,
+            startFen = startFen,
+            movesSpaceSeparated = movesArg,
+            maxDepth = maxDepth,
+            maxNodes = maxNodes,
+            hashMB = hashMB,
+            clearHashBefore = clearHashBefore
+        ) ?: return@withContext null
+        val sp = fen.indexOf(' ')
+        val isBlackToMove = sp > 0 && fen.getOrNull(sp + 1) == 'b'
+        EngineEvaluation.parseNativeScore(raw, isBlackToMove)
+    }
+
     suspend fun evaluatePosition(
         fen: String,
-        maxThinkTimeMs: Long = 260L
+        startFen: String = fen,
+        uciMovesUpToPosition: List<String> = emptyList(),
+        maxDepth: Int = 14,
+        maxNodes: Long = 150_000L,
+        hashMB: Int = 16,
+        clearHashBefore: Boolean = true
     ): EngineEvaluation? = withContext(Dispatchers.IO) {
         if (!FenValidator.isStructurallyValid(fen)) return@withContext null
+        if (!FenValidator.isStructurallyValid(startFen)) return@withContext null
         if (!isNativeEngineAlive() && !start()) return@withContext null
-        val raw = nativeEvaluatePosition(fen, maxThinkTimeMs) ?: return@withContext null
+        val movesArg = if (uciMovesUpToPosition.isEmpty()) "" else uciMovesUpToPosition.joinToString(" ")
+        val raw = nativeEvaluatePosition(
+            startFen = startFen,
+            movesSpaceSeparated = movesArg,
+            maxDepth = maxDepth,
+            maxNodes = maxNodes,
+            hashMB = hashMB,
+            clearHashBefore = clearHashBefore
+        ) ?: return@withContext null
         val sp = fen.indexOf(' ')
         val isBlackToMove = sp > 0 && fen.getOrNull(sp + 1) == 'b'
         EngineEvaluation.parseNativeScore(raw, isBlackToMove)

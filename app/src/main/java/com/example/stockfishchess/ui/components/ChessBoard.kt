@@ -73,6 +73,7 @@ fun ChessBoard(
     isPreMoveSelection: Boolean = false,
     moveIndex: Int = 0,
     moveClassification: MoveClassification? = null,
+    isForcedMove: Boolean = false,
     legalTargetSquares: Set<Square> = emptySet(),
     pieceOrientation: BoardPieceOrientation = BoardPieceOrientation.FACE_WHITE,
     showCheckHighlight: Boolean = true,
@@ -352,15 +353,25 @@ fun ChessBoard(
                                 )
                             }
 
-                            if (moveClassification != null && isLastMoveTarget && !isAnimating) {
-                                MoveClassificationBadge(
-                                    classification = moveClassification,
-                                    size = (squareSizeDp * 0.42f).coerceIn(16.dp, 22.dp),
-                                    onBoardSquare = true,
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(top = 1.dp, end = 1.dp)
-                                )
+                            if ((isForcedMove || moveClassification != null) && isLastMoveTarget && !isAnimating) {
+                                val badgeSize = (squareSizeDp * 0.42f).coerceIn(16.dp, 22.dp)
+                                val badgeModifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 1.dp, end = 1.dp)
+                                if (isForcedMove) {
+                                    ForcedMoveBadge(
+                                        size = badgeSize,
+                                        onBoardSquare = true,
+                                        modifier = badgeModifier
+                                    )
+                                } else if (moveClassification != null) {
+                                    MoveClassificationBadge(
+                                        classification = moveClassification,
+                                        size = badgeSize,
+                                        onBoardSquare = true,
+                                        modifier = badgeModifier
+                                    )
+                                }
                             }
                         }
                     }

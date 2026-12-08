@@ -3,6 +3,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -32,37 +33,113 @@ namespace {
 
 constexpr size_t kMaxFenLength = 160;
 
-// Lock ordering: always acquire g_engineMutex before g_ptrMutex when both are needed.
-// nativeStop() acquires ONLY g_ptrMutex briefly to take a strong shared_ptr copy,
-// eliminating any Use-After-Free race with nativeDestroy() / nativeInit().
+struct EvalSlotState {
+    std::mutex mutex;
+    std::string bestMove;
+    int lastDepth = 0;
+    int lastSelDepth = 0;
+    uint64_t lastNodes = 0;
+    uint64_t lastNps = 0;
+    uint64_t lastTimeMs = 0;
+
+    bool hasLastScore = false;
+    bool hasExactLastScore = false;
+    bool lastScoreIsMate = false;
+    int lastScoreValue = 0;
+    std::string lastWdl;
+    std::string lastPv;
+
+    bool hasSecondScore = false;
+    bool hasExactSecondScore = false;
+    bool secondScoreIsMate = false;
+    int secondScoreValue = 0;
+    std::string secondWdl;
+
+    void reset() {
+        std::lock_guard<std::mutex> lock(mutex);
+        bestMove.clear();
+        lastDepth = 0;
+        lastSelDepth = 0;
+        lastNodes = 0;
+        lastNps = 0;
+        lastTimeMs = 0;
+        hasLastScore = false;
+        hasExactLastScore = false;
+        lastScoreIsMate = false;
+        lastScoreValue = 0;
+        lastWdl.clear();
+        lastPv.clear();
+        hasSecondScore = false;
+        hasExactSecondScore = false;
+        secondScoreIsMate = false;
+        secondScoreValue = 0;
+        secondWdl.clear();
+    }
+
+    std::string encodeResult() {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!hasLastScore) {
+            return {};
+        }
+        std::string encoded = lastScoreIsMate
+            ? ("mate:" + std::to_string(lastScoreValue))
+            : ("cp:" + std::to_string(lastScoreValue));
+        encoded += "|";
+        if (!bestMove.empty() && bestMove != "(none)") {
+            encoded += bestMove;
+        }
+        encoded += "|";
+        if (hasSecondScore) {
+            encoded += secondScoreIsMate
+                ? ("mate:" + std::to_string(secondScoreValue))
+                : ("cp:" + std::to_string(secondScoreValue));
+        }
+        encoded += "|";
+        encoded += lastWdl;
+        encoded += "|";
+        encoded += secondWdl;
+        encoded += "|";
+        encoded += lastPv;
+        return encoded;
+    }
+};
+
+struct AnalysisWorker {
+    std::mutex runMutex;
+    std::shared_ptr<Stockfish::Engine> engine;
+    std::shared_ptr<EvalSlotState> state;
+};
+
+// Lock hierarchy (strict, deadlock-free):
+//   1. g_engineMutex / worker->runMutex
+//   2. g_ptrMutex (only briefly for shared_ptr copies)
+//   3. g_poolMutex (only briefly for extra-worker vector snapshot/swap)
+//   4. g_searchClearMutex (only briefly around engine->search_clear())
+//   5. EvalSlotState::mutex (leaf lock, never acquires another lock)
 std::mutex g_engineMutex;
 std::mutex g_ptrMutex;
-std::mutex g_bestMoveMutex;
+std::mutex g_poolMutex;
+std::mutex g_searchClearMutex;
 
 std::shared_ptr<Stockfish::Engine> g_engine;
+std::shared_ptr<EvalSlotState> g_primaryState = std::make_shared<EvalSlotState>();
+std::vector<std::shared_ptr<AnalysisWorker>> g_extraWorkers;
+std::atomic<int64_t> g_activePoolId{0};
+
 int64_t g_engineOwnerId = 0;
-std::string g_bestMove;
+std::string g_filesDir;
 bool g_staticInitDone = false;
 
-int g_lastDepth = 0;
-int g_lastSelDepth = 0;
-uint64_t g_lastNodes = 0;
-uint64_t g_lastNps = 0;
-uint64_t g_lastTimeMs = 0;
-
-bool g_hasLastScore = false;
-bool g_lastScoreIsMate = false;
-int g_lastScoreValue = 0;
-
-bool g_hasSecondScore = false;
-bool g_secondScoreIsMate = false;
-int g_secondScoreValue = 0;
-
-// Cached UCI strength & MultiPV options to skip redundant OptionsMap::setoption stream parsing
+// Cached UCI options for primary g_engine (guarded by g_engineMutex)
+int g_defaultThreads = 1;
+int g_defaultHashMB = 64;
 int g_cachedLimitStrength = -1;  // -1 unset, 0 false, 1 true
 int g_cachedSkillLevel = -1;
 int g_cachedUciElo = -1;
 int g_cachedMultiPV = -1;
+int g_cachedShowWdl = -1;        // -1 unset, 0 false, 1 true
+int g_cachedThreads = -1;
+int g_cachedHashMB = -1;
 
 bool readJString(JNIEnv* env, jstring jstr, std::string& out) {
     if (jstr == nullptr) {
@@ -77,42 +154,122 @@ bool readJString(JNIEnv* env, jstring jstr, std::string& out) {
     return true;
 }
 
-void recordScoreLocked(const Stockfish::Score& score) {
-    score.visit([](const auto& s) {
+std::string formatWdlCsv(std::string_view wdlView) {
+    if (wdlView.empty()) return {};
+    int w = 0, d = 0, l = 0;
+    std::istringstream iss{std::string(wdlView)};
+    if (!(iss >> w >> d >> l)) return {};
+    return std::to_string(w) + "," + std::to_string(d) + "," + std::to_string(l);
+}
+
+std::string extractLeadingPvCsv(std::string_view pvView, size_t maxMoves = 4) {
+    if (pvView.empty() || maxMoves == 0) return {};
+    std::istringstream iss{std::string(pvView)};
+    std::string token;
+    std::string out;
+    size_t count = 0;
+    while (count < maxMoves && (iss >> token)) {
+        if (token.size() >= 4 && token.size() <= 5) {
+            if (!out.empty()) out += ",";
+            out += token;
+            ++count;
+        }
+    }
+    return out;
+}
+
+void recordPrimaryScoreLocked(EvalSlotState& state, const Stockfish::Score& score) {
+    score.visit([&state](const auto& s) {
         using T = std::decay_t<decltype(s)>;
         if constexpr (std::is_same_v<T, Stockfish::Score::InternalUnits>) {
-            g_hasLastScore = true;
-            g_lastScoreIsMate = false;
-            g_lastScoreValue = s.value;
+            state.hasLastScore = true;
+            state.lastScoreIsMate = false;
+            state.lastScoreValue = s.value;
         } else if constexpr (std::is_same_v<T, Stockfish::Score::Mate>) {
-            g_hasLastScore = true;
-            g_lastScoreIsMate = true;
-            g_lastScoreValue = (s.plies > 0) ? (s.plies + 1) / 2 : (s.plies - 1) / 2;
+            state.hasLastScore = true;
+            state.lastScoreIsMate = true;
+            state.lastScoreValue = (s.plies > 0) ? (s.plies + 1) / 2 : (s.plies - 1) / 2;
         } else if constexpr (std::is_same_v<T, Stockfish::Score::Tablebase>) {
-            g_hasLastScore = true;
-            g_lastScoreIsMate = false;
-            g_lastScoreValue = s.win ? 2000 : -2000;
+            state.hasLastScore = true;
+            state.lastScoreIsMate = false;
+            state.lastScoreValue = s.win ? 2000 : -2000;
         }
     });
 }
 
-void recordSecondScoreLocked(const Stockfish::Score& score) {
-    score.visit([](const auto& s) {
+void recordSecondScoreLocked(EvalSlotState& state, const Stockfish::Score& score) {
+    score.visit([&state](const auto& s) {
         using T = std::decay_t<decltype(s)>;
         if constexpr (std::is_same_v<T, Stockfish::Score::InternalUnits>) {
-            g_hasSecondScore = true;
-            g_secondScoreIsMate = false;
-            g_secondScoreValue = s.value;
+            state.hasSecondScore = true;
+            state.secondScoreIsMate = false;
+            state.secondScoreValue = s.value;
         } else if constexpr (std::is_same_v<T, Stockfish::Score::Mate>) {
-            g_hasSecondScore = true;
-            g_secondScoreIsMate = true;
-            g_secondScoreValue = (s.plies > 0) ? (s.plies + 1) / 2 : (s.plies - 1) / 2;
+            state.hasSecondScore = true;
+            state.secondScoreIsMate = true;
+            state.secondScoreValue = (s.plies > 0) ? (s.plies + 1) / 2 : (s.plies - 1) / 2;
         } else if constexpr (std::is_same_v<T, Stockfish::Score::Tablebase>) {
-            g_hasSecondScore = true;
-            g_secondScoreIsMate = false;
-            g_secondScoreValue = s.win ? 2000 : -2000;
+            state.hasSecondScore = true;
+            state.secondScoreIsMate = false;
+            state.secondScoreValue = s.win ? 2000 : -2000;
         }
     });
+}
+
+void attachCallbacks(Stockfish::Engine& engine, std::shared_ptr<EvalSlotState> state) {
+    engine.set_on_bestmove([state](std::string_view bestmove, std::string_view /* ponder */) {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->bestMove = std::string(bestmove);
+        LOGD("on_bestmove: %s (depth=%d/%d nodes=%llu nps=%llu time=%llums)",
+             state->bestMove.c_str(),
+             state->lastDepth,
+             state->lastSelDepth,
+             static_cast<unsigned long long>(state->lastNodes),
+             static_cast<unsigned long long>(state->lastNps),
+             static_cast<unsigned long long>(state->lastTimeMs));
+    });
+    engine.set_on_verify_network([](std::string_view msg) {
+        LOGD("verify_network: %.*s", static_cast<int>(msg.size()), msg.data());
+    });
+    engine.set_on_iter([](const Stockfish::Engine::InfoIter&) {});
+    engine.set_on_update_no_moves([state](const Stockfish::Engine::InfoShort& info) {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        recordPrimaryScoreLocked(*state, info.score);
+    });
+    engine.set_on_update_full([state](const Stockfish::Engine::InfoFull& info) {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->lastDepth = info.depth;
+        state->lastSelDepth = info.selDepth;
+        state->lastNodes = info.nodes;
+        state->lastNps = info.nps;
+        state->lastTimeMs = info.timeMs;
+        const bool isExact = info.bound.empty();
+        if (info.multiPV <= 1) {
+            if (isExact || !state->hasExactLastScore) {
+                recordPrimaryScoreLocked(*state, info.score);
+                if (isExact) {
+                    state->hasExactLastScore = true;
+                }
+                if (!info.wdl.empty()) {
+                    state->lastWdl = formatWdlCsv(info.wdl);
+                }
+                if (!info.pv.empty()) {
+                    state->lastPv = extractLeadingPvCsv(info.pv, 4);
+                }
+            }
+        } else if (info.multiPV == 2) {
+            if (isExact || !state->hasExactSecondScore) {
+                recordSecondScoreLocked(*state, info.score);
+                if (isExact) {
+                    state->hasExactSecondScore = true;
+                }
+                if (!info.wdl.empty()) {
+                    state->secondWdl = formatWdlCsv(info.wdl);
+                }
+            }
+        }
+    });
+    engine.set_on_start([]() {});
 }
 
 void setEngineOption(Stockfish::Engine& engine, const std::string& name, const std::string& value) {
@@ -124,6 +281,30 @@ void applyMultiPV(Stockfish::Engine& engine, int multiPV) {
     if (g_cachedMultiPV != multiPV) {
         setEngineOption(engine, "MultiPV", std::to_string(multiPV));
         g_cachedMultiPV = multiPV;
+    }
+}
+
+void applyShowWdl(Stockfish::Engine& engine, bool showWdl) {
+    int flag = showWdl ? 1 : 0;
+    if (g_cachedShowWdl != flag) {
+        setEngineOption(engine, "UCI_ShowWDL", showWdl ? "true" : "false");
+        g_cachedShowWdl = flag;
+    }
+}
+
+void applyThreads(Stockfish::Engine& engine, int threads) {
+    int clamped = std::max(1, threads);
+    if (g_cachedThreads != clamped) {
+        setEngineOption(engine, "Threads", std::to_string(clamped));
+        g_cachedThreads = clamped;
+    }
+}
+
+void applyHashMB(Stockfish::Engine& engine, int hashMB) {
+    int clamped = std::clamp(hashMB, 16, 256);
+    if (g_cachedHashMB != clamped) {
+        setEngineOption(engine, "Hash", std::to_string(clamped));
+        g_cachedHashMB = clamped;
     }
 }
 
@@ -146,15 +327,107 @@ void applyStrengthOptions(Stockfish::Engine& engine, bool limitStrength, int ski
     }
 }
 
-int computeOptimalHashMB() {
+void safeSearchClear(Stockfish::Engine& engine) {
+    // Serialize search_clear() across workers because Stockfish's Engine::search_clear()
+    // calls Tablebases::init() on a process-global vector.
+    std::lock_guard<std::mutex> clearLock(g_searchClearMutex);
+    engine.search_clear();
+}
+
+std::vector<std::string> parseMovesSpaceSeparated(const std::string& raw) {
+    std::vector<std::string> moves;
+    if (raw.empty()) return moves;
+    std::istringstream iss(raw);
+    std::string token;
+    while (moves.size() < 600 && (iss >> token)) {
+        if (token.size() >= 4 && token.size() <= 5) {
+            moves.push_back(token);
+        }
+    }
+    return moves;
+}
+
+uint64_t getTotalMemoryMB() {
     long pages = sysconf(_SC_PHYS_PAGES);
     long pageSize = sysconf(_SC_PAGE_SIZE);
-    if (pages <= 0 || pageSize <= 0) return 64;
-    uint64_t totalMB = (static_cast<uint64_t>(pages) * static_cast<uint64_t>(pageSize)) / (1024ULL * 1024ULL);
+    if (pages <= 0 || pageSize <= 0) return 4096;
+    return (static_cast<uint64_t>(pages) * static_cast<uint64_t>(pageSize)) / (1024ULL * 1024ULL);
+}
+
+int computeOptimalHashMB() {
+    uint64_t totalMB = getTotalMemoryMB();
     if (totalMB >= 10000) return 256;  // 12GB - 16GB+ devices
     if (totalMB >= 7000) return 128;   // 8GB devices
     if (totalMB >= 3500) return 64;    // 4-6GB devices
     return 32;
+}
+
+int computeOptimalAnalysisWorkers() {
+    uint64_t totalMB = getTotalMemoryMB();
+    int cores = std::max(1, static_cast<int>(Stockfish::get_hardware_concurrency()));
+    if (totalMB >= 10000 && cores >= 6) return 4;
+    if (totalMB >= 6000 && cores >= 4) return 2;
+    return 1;
+}
+
+std::string runDeterministicSearch(
+    Stockfish::Engine& engine,
+    EvalSlotState& state,
+    const std::string& startFen,
+    const std::vector<std::string>& moves,
+    int maxDepth,
+    jlong maxNodes,
+    bool clearHashBefore) {
+    if (clearHashBefore) {
+        safeSearchClear(engine);
+    }
+    state.reset();
+
+    auto posErr = engine.set_position(startFen, moves);
+    if (posErr.has_value()) {
+        LOGE("Invalid position rejected by runDeterministicSearch");
+        return {};
+    }
+
+    // 100% deterministic stop conditions: strictly depth and/or node counters (no wall-clock movetime)
+    Stockfish::Search::LimitsType limits;
+    limits.startTime = Stockfish::now();
+    limits.movetime = 0;
+    if (maxDepth > 0) {
+        limits.depth = std::clamp(maxDepth, 1, 30);
+    }
+    if (maxNodes > 0) {
+        limits.nodes = static_cast<uint64_t>(std::clamp<jlong>(maxNodes, 10000, 5000000));
+    }
+    if (limits.depth == 0 && limits.nodes == 0) {
+        limits.depth = 16;
+        limits.nodes = 500000;
+    }
+
+    engine.go(limits);
+    engine.wait_for_search_finished();
+    return state.encodeResult();
+}
+
+void teardownExtraWorkers() {
+    std::vector<std::shared_ptr<AnalysisWorker>> toDestroy;
+    {
+        std::lock_guard<std::mutex> poolLock(g_poolMutex);
+        for (const auto& w : g_extraWorkers) {
+            if (w && w->engine) {
+                w->engine->stop();
+            }
+        }
+        toDestroy.swap(g_extraWorkers);
+    }
+    for (auto& w : toDestroy) {
+        if (!w) continue;
+        std::lock_guard<std::mutex> runLock(w->runMutex);
+        if (w->engine) {
+            w->engine->wait_for_search_finished();
+            w->engine.reset();
+        }
+    }
 }
 
 }  // namespace
@@ -177,6 +450,7 @@ Java_com_example_stockfishchess_engine_StockfishEngine_nativeInit(
         Stockfish::Position::init();
         g_staticInitDone = true;
     }
+    g_filesDir = dirStr;
 
     // If a live engine already exists, transfer ownership cleanly without tearing down NNUE/threads
     {
@@ -191,49 +465,19 @@ Java_com_example_stockfishchess_engine_StockfishEngine_nativeInit(
     std::filesystem::path fakeBinary = std::filesystem::path(dirStr) / "stockfish";
     auto newEngine = std::make_shared<Stockfish::Engine>(fakeBinary);
     Stockfish::Tune::init(newEngine->get_options());
+    attachCallbacks(*newEngine, g_primaryState);
 
-    newEngine->set_on_bestmove([](std::string_view bestmove, std::string_view /* ponder */) {
-        std::lock_guard<std::mutex> bmLock(g_bestMoveMutex);
-        g_bestMove = std::string(bestmove);
-        LOGD("on_bestmove: %s (depth=%d/%d nodes=%llu nps=%llu time=%llums)",
-             g_bestMove.c_str(),
-             g_lastDepth,
-             g_lastSelDepth,
-             static_cast<unsigned long long>(g_lastNodes),
-             static_cast<unsigned long long>(g_lastNps),
-             static_cast<unsigned long long>(g_lastTimeMs));
-    });
-    newEngine->set_on_verify_network([](std::string_view msg) {
-        LOGD("verify_network: %.*s", static_cast<int>(msg.size()), msg.data());
-    });
-    newEngine->set_on_iter([](const Stockfish::Engine::InfoIter&) {});
-    newEngine->set_on_update_no_moves([](const Stockfish::Engine::InfoShort& info) {
-        std::lock_guard<std::mutex> bmLock(g_bestMoveMutex);
-        recordScoreLocked(info.score);
-    });
-    newEngine->set_on_update_full([](const Stockfish::Engine::InfoFull& info) {
-        std::lock_guard<std::mutex> bmLock(g_bestMoveMutex);
-        g_lastDepth = info.depth;
-        g_lastSelDepth = info.selDepth;
-        g_lastNodes = info.nodes;
-        g_lastNps = info.nps;
-        g_lastTimeMs = info.timeMs;
-        if (info.multiPV <= 1) {
-            recordScoreLocked(info.score);
-        } else if (info.multiPV == 2) {
-            recordSecondScoreLocked(info.score);
-        }
-    });
-    newEngine->set_on_start([]() {});
-
-    int cores = std::max(1, static_cast<int>(Stockfish::get_hardware_concurrency()));
-    int hashMB = computeOptimalHashMB();
-    setEngineOption(*newEngine, "Threads", std::to_string(cores));
-    setEngineOption(*newEngine, "Hash", std::to_string(hashMB));
+    g_defaultThreads = std::max(1, static_cast<int>(Stockfish::get_hardware_concurrency()));
+    g_defaultHashMB = computeOptimalHashMB();
     g_cachedLimitStrength = -1;
     g_cachedSkillLevel = -1;
     g_cachedUciElo = -1;
     g_cachedMultiPV = -1;
+    g_cachedShowWdl = -1;
+    g_cachedThreads = -1;
+    g_cachedHashMB = -1;
+    applyThreads(*newEngine, g_defaultThreads);
+    applyHashMB(*newEngine, g_defaultHashMB);
 
     {
         std::lock_guard<std::mutex> ptrLock(g_ptrMutex);
@@ -241,7 +485,8 @@ Java_com_example_stockfishchess_engine_StockfishEngine_nativeInit(
         g_engineOwnerId = static_cast<int64_t>(ownerId);
     }
 
-    LOGD("Stockfish 19 initialized: threads=%d hash=%dMB owner=%lld", cores, hashMB, static_cast<long long>(ownerId));
+    LOGD("Stockfish 19 initialized: threads=%d hash=%dMB owner=%lld",
+         g_defaultThreads, g_defaultHashMB, static_cast<long long>(ownerId));
     return JNI_TRUE;
 }
 
@@ -279,23 +524,18 @@ Java_com_example_stockfishchess_engine_StockfishEngine_nativeGetBestMove(
         return nullptr;
     }
 
-    {
-        std::lock_guard<std::mutex> bmLock(g_bestMoveMutex);
-        g_bestMove.clear();
-        g_lastDepth = 0;
-        g_lastSelDepth = 0;
-        g_lastNodes = 0;
-        g_lastNps = 0;
-        g_lastTimeMs = 0;
-    }
+    g_primaryState->reset();
+
+    // Restore full multi-core strength and optimal hash for live gameplay
+    applyThreads(*engine, g_defaultThreads);
+    applyHashMB(*engine, g_defaultHashMB);
+    applyMultiPV(*engine, 1);
 
     auto posErr = engine->set_position(fen, {});
     if (posErr.has_value()) {
         LOGE("Invalid FEN rejected by set_position");
         return nullptr;
     }
-
-    applyMultiPV(*engine, 1);
 
     int clampedElo = std::clamp(static_cast<int>(elo), 500, 3650);
 
@@ -352,8 +592,8 @@ Java_com_example_stockfishchess_engine_StockfishEngine_nativeGetBestMove(
 
     std::string result;
     {
-        std::lock_guard<std::mutex> bmLock(g_bestMoveMutex);
-        result = g_bestMove;
+        std::lock_guard<std::mutex> stateLock(g_primaryState->mutex);
+        result = g_primaryState->bestMove;
     }
 
     if (result.empty() || result == "(none)") {
@@ -362,17 +602,232 @@ Java_com_example_stockfishchess_engine_StockfishEngine_nativeGetBestMove(
     return env->NewStringUTF(result.c_str());
 }
 
+JNIEXPORT void JNICALL
+Java_com_example_stockfishchess_engine_StockfishEngine_nativePrepareAnalysis(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint hashMB) {
+    std::lock_guard<std::mutex> lock(g_engineMutex);
+    std::shared_ptr<Stockfish::Engine> engine;
+    {
+        std::lock_guard<std::mutex> ptrLock(g_ptrMutex);
+        engine = g_engine;
+    }
+    if (!engine) {
+        return;
+    }
+    applyThreads(*engine, 1);
+    applyHashMB(*engine, std::clamp(static_cast<int>(hashMB), 16, 128));
+    applyStrengthOptions(*engine, false, 20, -1);
+    applyShowWdl(*engine, true);
+    applyMultiPV(*engine, 2);
+    safeSearchClear(*engine);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_stockfishchess_engine_StockfishEngine_nativeOpenAnalysisPool(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jlong poolId,
+    jint hashMB) {
+    teardownExtraWorkers();
+    g_activePoolId.store(static_cast<int64_t>(poolId));
+
+    int clampedHash = std::clamp(static_cast<int>(hashMB), 16, 64);
+    std::string dirCopy;
+    {
+        std::lock_guard<std::mutex> lock(g_engineMutex);
+        std::shared_ptr<Stockfish::Engine> engine;
+        {
+            std::lock_guard<std::mutex> ptrLock(g_ptrMutex);
+            engine = g_engine;
+        }
+        if (!engine) {
+            return 0;
+        }
+        dirCopy = g_filesDir;
+        applyThreads(*engine, 1);
+        applyHashMB(*engine, clampedHash);
+        applyStrengthOptions(*engine, false, 20, -1);
+        applyShowWdl(*engine, true);
+        applyMultiPV(*engine, 2);
+        safeSearchClear(*engine);
+    }
+
+    int targetWorkers = computeOptimalAnalysisWorkers();
+    std::vector<std::shared_ptr<AnalysisWorker>> created;
+    if (targetWorkers > 1 && !dirCopy.empty()) {
+        std::filesystem::path fakeBinary = std::filesystem::path(dirCopy) / "stockfish";
+        for (int i = 1; i < targetWorkers; ++i) {
+            if (g_activePoolId.load() != static_cast<int64_t>(poolId)) {
+                break;
+            }
+            auto worker = std::make_shared<AnalysisWorker>();
+            worker->state = std::make_shared<EvalSlotState>();
+            worker->engine = std::make_shared<Stockfish::Engine>(fakeBinary);
+            attachCallbacks(*worker->engine, worker->state);
+            setEngineOption(*worker->engine, "Threads", "1");
+            setEngineOption(*worker->engine, "Hash", std::to_string(clampedHash));
+            setEngineOption(*worker->engine, "UCI_LimitStrength", "false");
+            setEngineOption(*worker->engine, "Skill Level", "20");
+            setEngineOption(*worker->engine, "UCI_ShowWDL", "true");
+            setEngineOption(*worker->engine, "MultiPV", "2");
+            safeSearchClear(*worker->engine);
+            created.push_back(std::move(worker));
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> poolLock(g_poolMutex);
+        g_extraWorkers = std::move(created);
+    }
+
+    int totalWorkers = 1 + static_cast<int>([&]() {
+        std::lock_guard<std::mutex> poolLock(g_poolMutex);
+        return g_extraWorkers.size();
+    }());
+    LOGD("nativeOpenAnalysisPool: poolId=%lld activeWorkers=%d hash=%dMB",
+         static_cast<long long>(poolId), totalWorkers, clampedHash);
+    return totalWorkers;
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_stockfishchess_engine_StockfishEngine_nativeStopAnalysisPool(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jlong poolId) {
+    int64_t expected = static_cast<int64_t>(poolId);
+    if (expected <= 0 || g_activePoolId.load() == expected) {
+        g_activePoolId.store(0);
+        std::shared_ptr<Stockfish::Engine> engine;
+        {
+            std::lock_guard<std::mutex> ptrLock(g_ptrMutex);
+            engine = g_engine;
+        }
+        if (engine) {
+            engine->stop();
+        }
+        std::vector<std::shared_ptr<AnalysisWorker>> extraCopy;
+        {
+            std::lock_guard<std::mutex> poolLock(g_poolMutex);
+            extraCopy = g_extraWorkers;
+        }
+        for (const auto& w : extraCopy) {
+            if (w && w->engine) {
+                w->engine->stop();
+            }
+        }
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_stockfishchess_engine_StockfishEngine_nativeCloseAnalysisPool(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jlong poolId) {
+    int64_t target = static_cast<int64_t>(poolId);
+    if (target <= 0 || g_activePoolId.load() == target) {
+        g_activePoolId.store(0);
+    }
+    teardownExtraWorkers();
+    LOGD("nativeCloseAnalysisPool: poolId=%lld extra workers torn down", static_cast<long long>(poolId));
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_stockfishchess_engine_StockfishEngine_nativeEvaluateOnWorker(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jlong poolId,
+    jint workerIndex,
+    jstring startFenStr,
+    jstring movesSpaceSeparatedStr,
+    jint maxDepth,
+    jlong maxNodes,
+    jint hashMB,
+    jboolean clearHashBefore) {
+    const int64_t myPool = static_cast<int64_t>(poolId);
+    if (g_activePoolId.load() != myPool) {
+        return nullptr;
+    }
+    std::string startFen;
+    if (!readJString(env, startFenStr, startFen) || startFen.empty() || startFen.size() > kMaxFenLength) {
+        LOGE("Invalid startFen parameter in nativeEvaluateOnWorker");
+        return nullptr;
+    }
+    std::string movesRaw;
+    if (movesSpaceSeparatedStr != nullptr) {
+        readJString(env, movesSpaceSeparatedStr, movesRaw);
+    }
+    std::vector<std::string> moves = parseMovesSpaceSeparated(movesRaw);
+    const bool shouldClear = (clearHashBefore == JNI_TRUE);
+
+    std::string encoded;
+    if (workerIndex <= 0) {
+        std::lock_guard<std::mutex> lock(g_engineMutex);
+        if (g_activePoolId.load() != myPool) {
+            return nullptr;
+        }
+        std::shared_ptr<Stockfish::Engine> engine;
+        {
+            std::lock_guard<std::mutex> ptrLock(g_ptrMutex);
+            engine = g_engine;
+        }
+        if (!engine) {
+            return nullptr;
+        }
+        applyThreads(*engine, 1);
+        applyHashMB(*engine, std::clamp(static_cast<int>(hashMB), 16, 64));
+        applyStrengthOptions(*engine, false, 20, -1);
+        applyShowWdl(*engine, true);
+        applyMultiPV(*engine, 2);
+        encoded = runDeterministicSearch(
+            *engine, *g_primaryState, startFen, moves, static_cast<int>(maxDepth), maxNodes, shouldClear);
+    } else {
+        std::shared_ptr<AnalysisWorker> worker;
+        {
+            std::lock_guard<std::mutex> poolLock(g_poolMutex);
+            size_t idx = static_cast<size_t>(workerIndex - 1);
+            if (idx < g_extraWorkers.size()) {
+                worker = g_extraWorkers[idx];
+            }
+        }
+        if (!worker || !worker->engine || !worker->state) {
+            return nullptr;
+        }
+        std::lock_guard<std::mutex> runLock(worker->runMutex);
+        if (g_activePoolId.load() != myPool || !worker->engine) {
+            return nullptr;
+        }
+        encoded = runDeterministicSearch(
+            *worker->engine, *worker->state, startFen, moves, static_cast<int>(maxDepth), maxNodes, shouldClear);
+    }
+
+    if (g_activePoolId.load() != myPool || encoded.empty()) {
+        return nullptr;
+    }
+    return env->NewStringUTF(encoded.c_str());
+}
+
 JNIEXPORT jstring JNICALL
 Java_com_example_stockfishchess_engine_StockfishEngine_nativeEvaluatePosition(
     JNIEnv* env,
     jobject /* thiz */,
-    jstring fenStr,
-    jlong maxThinkTimeMs) {
-    std::string fen;
-    if (!readJString(env, fenStr, fen) || fen.empty() || fen.size() > kMaxFenLength) {
-        LOGE("Invalid FEN parameter in nativeEvaluatePosition");
+    jstring startFenStr,
+    jstring movesSpaceSeparatedStr,
+    jint maxDepth,
+    jlong maxNodes,
+    jint hashMB,
+    jboolean clearHashBefore) {
+    std::string startFen;
+    if (!readJString(env, startFenStr, startFen) || startFen.empty() || startFen.size() > kMaxFenLength) {
+        LOGE("Invalid startFen parameter in nativeEvaluatePosition");
         return nullptr;
     }
+    std::string movesRaw;
+    if (movesSpaceSeparatedStr != nullptr) {
+        readJString(env, movesSpaceSeparatedStr, movesRaw);
+    }
+    std::vector<std::string> moves = parseMovesSpaceSeparated(movesRaw);
 
     std::lock_guard<std::mutex> lock(g_engineMutex);
     std::shared_ptr<Stockfish::Engine> engine;
@@ -385,58 +840,20 @@ Java_com_example_stockfishchess_engine_StockfishEngine_nativeEvaluatePosition(
         return nullptr;
     }
 
-    {
-        std::lock_guard<std::mutex> bmLock(g_bestMoveMutex);
-        g_bestMove.clear();
-        g_hasLastScore = false;
-        g_lastScoreIsMate = false;
-        g_lastScoreValue = 0;
-        g_hasSecondScore = false;
-        g_secondScoreIsMate = false;
-        g_secondScoreValue = 0;
-    }
-
-    auto posErr = engine->set_position(fen, {});
-    if (posErr.has_value()) {
-        LOGE("Invalid FEN rejected by nativeEvaluatePosition");
-        return nullptr;
-    }
-
+    applyThreads(*engine, 1);
+    applyHashMB(*engine, std::clamp(static_cast<int>(hashMB), 16, 128));
     applyStrengthOptions(*engine, false, 20, -1);
+    applyShowWdl(*engine, true);
     applyMultiPV(*engine, 2);
 
-    Stockfish::Search::LimitsType limits;
-    limits.startTime = Stockfish::now();
-    limits.movetime = std::clamp<Stockfish::TimePoint>(
-        static_cast<Stockfish::TimePoint>(maxThinkTimeMs), 80, 1500);
-    limits.depth = 16;
-
-    engine->go(limits);
-    engine->wait_for_search_finished();
-
-    std::string encoded;
-    {
-        std::lock_guard<std::mutex> bmLock(g_bestMoveMutex);
-        if (g_hasLastScore) {
-            if (g_lastScoreIsMate) {
-                encoded = "mate:" + std::to_string(g_lastScoreValue);
-            } else {
-                encoded = "cp:" + std::to_string(g_lastScoreValue);
-            }
-            encoded += "|";
-            if (!g_bestMove.empty() && g_bestMove != "(none)") {
-                encoded += g_bestMove;
-            }
-            if (g_hasSecondScore) {
-                encoded += "|";
-                if (g_secondScoreIsMate) {
-                    encoded += "mate:" + std::to_string(g_secondScoreValue);
-                } else {
-                    encoded += "cp:" + std::to_string(g_secondScoreValue);
-                }
-            }
-        }
-    }
+    std::string encoded = runDeterministicSearch(
+        *engine,
+        *g_primaryState,
+        startFen,
+        moves,
+        static_cast<int>(maxDepth),
+        maxNodes,
+        clearHashBefore == JNI_TRUE);
 
     if (encoded.empty()) {
         return nullptr;
@@ -448,6 +865,11 @@ Java_com_example_stockfishchess_engine_StockfishEngine_nativeEvaluatePosition(
 JNIEXPORT void JNICALL
 Java_com_example_stockfishchess_engine_StockfishEngine_nativeStop(
     JNIEnv* /* env */, jobject /* thiz */) {
+    // Stop single-engine search only (gameplay / viewer). Parallel analysis pools
+    // have their own explicit generation-guarded nativeStopAnalysisPool(poolId).
+    if (g_activePoolId.load() != 0) {
+        return;
+    }
     std::shared_ptr<Stockfish::Engine> engine;
     {
         std::lock_guard<std::mutex> ptrLock(g_ptrMutex);
@@ -461,6 +883,9 @@ Java_com_example_stockfishchess_engine_StockfishEngine_nativeStop(
 JNIEXPORT void JNICALL
 Java_com_example_stockfishchess_engine_StockfishEngine_nativeDestroy(
     JNIEnv* /* env */, jobject /* thiz */, jlong ownerId) {
+    g_activePoolId.store(0);
+    teardownExtraWorkers();
+
     std::shared_ptr<Stockfish::Engine> engineToStop;
     {
         std::lock_guard<std::mutex> ptrLock(g_ptrMutex);

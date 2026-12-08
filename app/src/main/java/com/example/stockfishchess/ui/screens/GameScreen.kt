@@ -116,6 +116,7 @@ import com.example.stockfishchess.ui.components.AdaptiveSliderHeader
 import com.example.stockfishchess.ui.components.AdaptiveSliderRangeRow
 import com.example.stockfishchess.ui.components.AppBackButtonRow
 import com.example.stockfishchess.ui.components.ChessBoard
+import com.example.stockfishchess.ui.components.ForcedMoveBadge
 import com.example.stockfishchess.ui.components.MoveClassificationBadge
 import com.example.stockfishchess.ui.components.PieceView
 import com.example.stockfishchess.ui.theme.LocalAppColors
@@ -242,6 +243,7 @@ fun GameScreen(
     replayEvaluation: EngineEvaluation? = null,
     isEvaluatingReplay: Boolean = false,
     moveClassifications: Map<Int, MoveClassification> = emptyMap(),
+    forcedPlies: Set<Int> = emptySet(),
     hasCompletedAnalysis: Boolean = false,
     showCpuUsage: Boolean = true,
     preMoveEnabled: Boolean = false,
@@ -611,6 +613,7 @@ fun GameScreen(
     } else {
         null
     }
+    val isCurrentMoveForced = showLiveAnalysis && currentViewIndex > 0 && currentViewIndex in forcedPlies
 
     val currentOpeningName by produceState<String?>(
         initialValue = null,
@@ -841,6 +844,7 @@ fun GameScreen(
                         isPreMoveSelection = canPreMoveNow && selectedSquare != null,
                         moveIndex = currentViewIndex,
                         moveClassification = currentMoveClassification,
+                        isForcedMove = isCurrentMoveForced,
                         legalTargetSquares = legalTargetSquares,
                         pieceOrientation = if (gameMode == GameMode.TWO_PLAYER) pieceOrientationIn2P else BoardPieceOrientation.FACE_WHITE,
                         isFlipped = isFlipped,
@@ -1051,6 +1055,7 @@ fun GameScreen(
                             movePairs = movePairs,
                             currentViewIndex = currentViewIndex,
                             moveClassifications = if (showLiveAnalysis) moveClassifications else emptyMap(),
+                            forcedPlies = if (showLiveAnalysis) forcedPlies else emptySet(),
                             onMoveClick = { targetIndex ->
                                 val prevIdx = viewModel.currentViewIndex.value
                                 selectedSquare = null
@@ -1187,6 +1192,7 @@ fun GameScreen(
                             isPreMoveSelection = canPreMoveNow && selectedSquare != null,
                             moveIndex = currentViewIndex,
                             moveClassification = currentMoveClassification,
+                            isForcedMove = isCurrentMoveForced,
                             legalTargetSquares = legalTargetSquares,
                             pieceOrientation = if (gameMode == GameMode.TWO_PLAYER) pieceOrientationIn2P else BoardPieceOrientation.FACE_WHITE,
                             isFlipped = isFlipped,
@@ -1323,6 +1329,7 @@ fun GameScreen(
                             movePairs = movePairs,
                             currentViewIndex = currentViewIndex,
                             moveClassifications = if (showLiveAnalysis) moveClassifications else emptyMap(),
+                            forcedPlies = if (showLiveAnalysis) forcedPlies else emptySet(),
                             onMoveClick = { targetIndex ->
                                 val prevIdx = viewModel.currentViewIndex.value
                                 selectedSquare = null
@@ -1992,6 +1999,7 @@ fun GameScreen(
                         movePairs = movePairs,
                         currentViewIndex = currentViewIndex,
                         moveClassifications = if (showLiveAnalysis) moveClassifications else emptyMap(),
+                        forcedPlies = if (showLiveAnalysis) forcedPlies else emptySet(),
                         onMoveClick = { targetIndex ->
                             val prevIdx = viewModel.currentViewIndex.value
                             selectedSquare = null
@@ -3351,6 +3359,7 @@ private fun MoveHistoryCard(
     movePairs: List<List<MoveRecord>>,
     currentViewIndex: Int,
     moveClassifications: Map<Int, MoveClassification>,
+    forcedPlies: Set<Int> = emptySet(),
     onMoveClick: (Int) -> Unit,
     listState: LazyListState,
     modifier: Modifier = Modifier
@@ -3425,6 +3434,7 @@ private fun MoveHistoryCard(
                             record = pair[0],
                             isCurrent = isWhiteCurrent,
                             classification = moveClassifications[whitePly],
+                            isForcedMove = whitePly in forcedPlies,
                             onClick = { onMoveClick(whitePly) },
                             modifier = Modifier.weight(1f)
                         )
@@ -3436,6 +3446,7 @@ private fun MoveHistoryCard(
                                 record = pair[1],
                                 isCurrent = isBlackCurrent,
                                 classification = moveClassifications[blackPly],
+                                isForcedMove = blackPly in forcedPlies,
                                 onClick = { onMoveClick(blackPly) },
                                 modifier = Modifier.weight(1f)
                             )
@@ -3454,6 +3465,7 @@ private fun MoveHistoryCell(
     record: MoveRecord,
     isCurrent: Boolean,
     classification: MoveClassification?,
+    isForcedMove: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -3520,12 +3532,16 @@ private fun MoveHistoryCell(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false)
         )
-        if (classification != null) {
+        if (isForcedMove || classification != null) {
             Spacer(modifier = Modifier.width(5.dp))
-            MoveClassificationBadge(
-                classification = classification,
-                size = 17.dp
-            )
+            if (isForcedMove) {
+                ForcedMoveBadge(size = 17.dp)
+            } else if (classification != null) {
+                MoveClassificationBadge(
+                    classification = classification,
+                    size = 17.dp
+                )
+            }
         }
     }
 }

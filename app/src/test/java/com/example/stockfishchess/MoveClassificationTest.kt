@@ -1,6 +1,8 @@
 package com.example.stockfishchess
 
 import com.example.stockfishchess.engine.EngineEvaluation
+import com.example.stockfishchess.engine.Wdl
+import com.example.stockfishchess.game.AccuracyCalculator
 import com.example.stockfishchess.game.GameAnalysisCodec
 import com.example.stockfishchess.game.GameAnalysisRequest
 import com.example.stockfishchess.game.GameAnalyzer
@@ -12,6 +14,7 @@ import com.github.bhlangonijr.chesslib.Board
 import com.github.bhlangonijr.chesslib.Constants
 import com.github.bhlangonijr.chesslib.Side
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -290,7 +293,14 @@ class MoveClassificationTest {
         )
         val (fens, parsedMoves) = GameAnalyzer.buildPositions(req.initialFen, moves)
         val evals = listOf(
-            EngineEvaluation(whiteCentipawns = 25, bestMoveUci = "e2e4", secondWhiteCentipawns = 15),
+            EngineEvaluation(
+                whiteCentipawns = 25,
+                bestMoveUci = "e2e4",
+                secondWhiteCentipawns = 15,
+                whiteWdl = Wdl(180, 690, 130),
+                secondWhiteWdl = Wdl(160, 700, 140),
+                pvUci = listOf("e2e4", "e7e5", "g1f3", "b8c6")
+            ),
             EngineEvaluation(whiteCentipawns = 20, bestMoveUci = "e7e5", secondWhiteCentipawns = 35),
             EngineEvaluation(whiteCentipawns = 30, bestMoveUci = "g1f3", secondMateInMovesForWhite = -4),
             EngineEvaluation(whiteCentipawns = 25, bestMoveUci = "b8c6"),
@@ -298,18 +308,245 @@ class MoveClassificationTest {
         )
         val original = GameAnalyzer.computeResult(req, fens, parsedMoves, evals)
         val encoded = GameAnalysisCodec.encode(original)
-        assertTrue(encoded.startsWith("GA3;"))
+        assertTrue(encoded.startsWith("GA7;"))
 
         val decoded = GameAnalysisCodec.decode(encoded, req)
         assertNotNull(decoded)
         assertEquals(evals, decoded!!.evalByPly)
         assertEquals(original.classificationsByPly, decoded.classificationsByPly)
 
-        // Legacy GA1 string auto-upgrades cleanly to the 10-category model & accuracy from saved evals
+        // Legacy GA4 / GA5 / GA6 payloads automatically recompute with exact base-curve accuracy
+        val legacyGa6 = encoded.replaceFirst("GA7;", "GA6;")
+        val decodedGa6 = GameAnalysisCodec.decode(legacyGa6, req)
+        assertNotNull(decodedGa6)
+        assertEquals(original.whiteAccuracy, decodedGa6!!.whiteAccuracy, 0.01)
+        assertEquals(original.classificationsByPly, decodedGa6.classificationsByPly)
+
+        // Legacy GA1 string auto-upgrades cleanly to the 10-category model & volatility-weighted accuracy
         val legacyGa1 = "GA1;950,920,0,0;c25:e2e4,c20:e7e5,c30:g1f3,c25:b8c6,c30:f1b5;1=3,2=3,3=3,4=3"
         val decodedLegacy = GameAnalysisCodec.decode(legacyGa1, req)
         assertNotNull(decodedLegacy)
         assertEquals(MoveClassification.BOOK, decodedLegacy!!.classificationsByPly[1])
         assertEquals(100.0, decodedLegacy.whiteAccuracy, 0.01)
+
+        // Legacy GA3 string continues to decode cleanly
+        val legacyGa3 = "GA3;985,970,0,0;c25:e2e4:c15,c20:e7e5:c35,c30:g1f3,c25:b8c6,c30:f1b5;1=5,2=5,3=5,4=5"
+        val decodedGa3 = GameAnalysisCodec.decode(legacyGa3, req)
+        assertNotNull(decodedGa3)
+        assertEquals(98.5, decodedGa3!!.whiteAccuracy, 0.01)
+        assertEquals(MoveClassification.BOOK, decodedGa3.classificationsByPly[1])
+    }
+
+    @Test
+    fun detectsForcedSingleLegalMovesWithoutAlteringAnalysisCategories() {
+        // 1. King in check with only one escape square (Kg8)
+        val checkEscapeBoard = Board().apply { loadFromFen("7k/8/5K2/8/8/8/8/7R b - - 0 1") }
+        assertTrue(MoveClassifier.isForcedMove(checkEscapeBoard))
+
+        // 2. King in check with only one blocking move (Re8)
+        val checkBlockBoard = Board().apply { loadFromFen("R6k/5ppp/4r3/8/8/8/8/6K1 b - - 0 1") }
+        assertTrue(MoveClassifier.isForcedMove(checkBlockBoard))
+
+        // 3. Non-check position with only one legal move (Kh7)
+        val nonCheckOnlyMoveBoard = Board().apply { loadFromFen("7k/8/5K2/8/8/8/8/6R1 b - - 0 1") }
+        assertTrue(MoveClassifier.isForcedMove(nonCheckOnlyMoveBoard))
+
+        // 4. Multi-move position is not forced
+        val startBoard = Board()
+        assertFalse(MoveClassifier.isForcedMove(startBoard))
+
+        // 5. findForcedPlies identifies exact 1-based plies in a sequence
+        val (fens, moves) = GameAnalyzer.buildPositions(
+            initialFen = "7k/8/5K2/8/8/8/8/6R1 w - - 0 1",
+            uciMoves = listOf("g1h1", "h8g8")
+        )
+        // Ply 1 (Rh1+): White had many moves -> not forced
+        // Ply 2 (Kg8): Black had only Kg8 to escape check -> forced
+        assertEquals(setOf(2), MoveClassifier.findForcedPlies(fens, moves.size))
+
+        // 6. Analysis tiers stay strictly at 10 (Forced Move is viewer-only)
+        assertEquals(10, MoveClassification.entries.size)
+    }
+
+    @Test
+    fun nativeWdlAndPvParsingPrefersMaterialCalibratedWdl() {
+        val raw = "cp:85|e7e5|cp:10|620,340,40|510,420,70|e7e5,g1f3,b8c6,f1b5"
+        val blackEval = EngineEvaluation.parseNativeScore(raw, isBlackToMove = true)
+        assertNotNull(blackEval)
+        blackEval!!
+        assertEquals(-85, blackEval.whiteCentipawns)
+        assertEquals("e7e5", blackEval.bestMoveUci)
+        assertEquals(-10, blackEval.secondWhiteCentipawns)
+        // Flipped from Black-to-move POV to White POV
+        assertEquals(Wdl(win = 40, draw = 340, loss = 620), blackEval.whiteWdl)
+        assertEquals(Wdl(win = 70, draw = 420, loss = 510), blackEval.secondWhiteWdl)
+        assertEquals(listOf("e7e5", "g1f3", "b8c6", "f1b5"), blackEval.pvUci)
+        // Default uses Lichess human sigmoid from centipawns (-85 cp -> ~0.4224)
+        assertEquals(0.4224, blackEval.whiteExpectedPoints(), 0.002)
+        assertEquals(0.4908, blackEval.secondWhiteExpectedPoints()!!, 0.002)
+        // Explicit native WDL Expected Points: (40 + 0.5 * 340) / 1000 = 0.21
+        assertEquals(0.21, blackEval.whiteExpectedPoints(preferNativeWdl = true), 0.0001)
+        assertEquals(0.28, blackEval.secondWhiteExpectedPoints(preferNativeWdl = true)!!, 0.0001)
+    }
+
+    @Test
+    fun humanSigmoidPreventsSteepWdlOverPenalizationAndProtectsBestMoveJitter() {
+        val boardBefore = Board().apply {
+            loadFromFen("r1bq1rk1/ppp2ppp/2np1n2/2b1p3/2B1P3/2NP1N2/PPP2PPP/R1BQ1RK1 w - - 0 7")
+        }
+        val move = NearbyProtocol.parseUciMove("c1e3", Side.WHITE)!!
+        val boardAfter = boardBefore.clone().apply { doMove(move) }
+
+        // A small 0.40-pawn inaccuracy (+120 -> +80 cp) with steep SF19 WDL attached (86.6% -> 63.4%)
+        // must be graded GOOD (~0.036 EP drop on Lichess human sigmoid), NOT a false BLUNDER
+        val evalBefore = EngineEvaluation(
+            whiteCentipawns = 120,
+            bestMoveUci = "a2a3",
+            secondWhiteCentipawns = 80,
+            whiteWdl = Wdl(732, 268, 0)
+        )
+        val evalAfter = EngineEvaluation(
+            whiteCentipawns = 80,
+            whiteWdl = Wdl(268, 732, 0)
+        )
+        val cls = MoveClassifier.classify(
+            plyIndex = 13,
+            initialFen = Constants.startStandardFENPosition,
+            uciMovesUpToPly = emptyList(),
+            boardBefore = boardBefore,
+            boardAfter = boardAfter,
+            move = move,
+            evalBefore = evalBefore,
+            evalAfter = evalAfter,
+            isBookMoveOverride = false
+        )
+        assertEquals(MoveClassification.GOOD, cls)
+
+        // Book and Forced moves are excluded from the accuracy denominator (no artificial 100% padding),
+        // while real moves follow Lichess's continuous curve cleanly.
+        val winSeriesWithDrop = listOf(50.0, 50.0, 50.0, 50.0, 50.0, 35.0, 35.0)
+        val (wUnpadded, _) = AccuracyCalculator.computeGameAccuracy(
+            whiteWinPercents = winSeriesWithDrop,
+            skipMask = booleanArrayOf(true, true, true, true, false, false)
+        )
+        val (wPadded, _) = AccuracyCalculator.computeGameAccuracy(
+            whiteWinPercents = winSeriesWithDrop,
+            perfectAccuracyMask = booleanArrayOf(true, true, true, true, false, false)
+        )
+        assertTrue(
+            "Skipping book/forced moves ($wUnpadded) should not inflate accuracy like 100%-padding ($wPadded)",
+            wUnpadded < wPadded
+        )
+
+        // Forced single-legal-move ply is skipped cleanly; a 100%-book/forced side falls back to 100.0
+        val req = GameAnalysisRequest(
+            savedGameId = null,
+            title = "Forced Exclusion Test",
+            whiteName = "White",
+            blackName = "Black",
+            initialFen = "7k/8/5K2/8/8/8/8/6R1 w - - 0 1",
+            uciMoves = listOf("g1h1", "h8g8"),
+            resultTag = "*",
+            statusSummary = "In progress"
+        )
+        val (fens, moves) = GameAnalyzer.buildPositions(req.initialFen, req.uciMoves)
+        val evals = listOf(
+            EngineEvaluation(whiteCentipawns = 500, bestMoveUci = "g1h1"),
+            EngineEvaluation(whiteCentipawns = 500, bestMoveUci = "h8g8"),
+            EngineEvaluation(whiteCentipawns = 500, bestMoveUci = "h1h8")
+        )
+        val result = GameAnalyzer.computeResult(req, fens, moves, evals)
+        assertEquals(100.0, result.whiteAccuracy, 0.01)
+        assertEquals(100.0, result.blackAccuracy, 0.01)
+    }
+
+    @Test
+    fun greatMoveSuppressesTrivialRecapturesAndMissUsesPreviousClassification() {
+        // Position after Black just captured on d5 (e6xd5); White recaptures c4xd5 trivially
+        val boardBefore = Board().apply {
+            loadFromFen("rnbqkbnr/ppp2ppp/8/3p4/2P5/8/PP1PPPPP/RNBQKBNR w KQkq - 0 3")
+        }
+        val prevMove = NearbyProtocol.parseUciMove("e6d5", Side.BLACK)!!
+        val recapture = NearbyProtocol.parseUciMove("c4d5", Side.WHITE)!!
+        val boardAfter = boardBefore.clone().apply { doMove(recapture) }
+
+        assertTrue(MoveClassifier.isTrivialRecapture(boardBefore, recapture, prevMove))
+
+        // Even with a huge MultiPV gap (>= 0.25 EP), trivial recapture is Best, NOT Great
+        val cls = MoveClassifier.classify(
+            plyIndex = 7,
+            initialFen = Constants.startStandardFENPosition,
+            uciMovesUpToPly = emptyList(),
+            boardBefore = boardBefore,
+            boardAfter = boardAfter,
+            move = recapture,
+            evalBefore = EngineEvaluation(whiteCentipawns = 20, bestMoveUci = "c4d5", secondWhiteCentipawns = -280),
+            evalAfter = EngineEvaluation(whiteCentipawns = 20),
+            isBookMoveOverride = false,
+            previousMove = prevMove
+        )
+        assertEquals(MoveClassification.BEST, cls)
+
+        // Miss triggered cleanly when opponent just blundered (EP_before = 0.74 -> EP_after = 0.51)
+        val quietMove = NearbyProtocol.parseUciMove("g1f3", Side.WHITE)!!
+        val boardAfterQuiet = boardBefore.clone().apply { doMove(quietMove) }
+        val missCls = MoveClassifier.classify(
+            plyIndex = 9,
+            initialFen = Constants.startStandardFENPosition,
+            uciMovesUpToPly = emptyList(),
+            boardBefore = boardBefore,
+            boardAfter = boardAfterQuiet,
+            move = quietMove,
+            evalBefore = EngineEvaluation(whiteWdl = Wdl(600, 280, 120), bestMoveUci = "c4d5"),
+            evalAfter = EngineEvaluation(whiteWdl = Wdl(260, 500, 240)),
+            isBookMoveOverride = false,
+            previousClassification = MoveClassification.BLUNDER
+        )
+        assertEquals(MoveClassification.MISS, missCls)
+    }
+
+    @Test
+    fun brilliantRejectsForcedEqualExchangeViaPvAfterMove() {
+        // White Bishop takes Black Knight on c6, Black recaptures bxc6 -> equal exchange (delta = 0), NOT Brilliant
+        val boardBefore = Board().apply {
+            loadFromFen("r1bqkbnr/pppp1ppp/2n5/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 2 3")
+        }
+        val exchange = NearbyProtocol.parseUciMove("b5c6", Side.WHITE)!!
+        val boardAfter = boardBefore.clone().apply { doMove(exchange) }
+
+        val cls = MoveClassifier.classify(
+            plyIndex = 9,
+            initialFen = Constants.startStandardFENPosition,
+            uciMovesUpToPly = emptyList(),
+            boardBefore = boardBefore,
+            boardAfter = boardAfter,
+            move = exchange,
+            evalBefore = EngineEvaluation(whiteCentipawns = 30, bestMoveUci = "b5c6", secondWhiteCentipawns = -40),
+            evalAfter = EngineEvaluation(whiteCentipawns = 30, pvUci = listOf("d7c6", "f3e5")),
+            isBookMoveOverride = false
+        )
+        assertEquals(MoveClassification.BEST, cls)
+    }
+
+    @Test
+    fun lichessAccuracyCurveAndVolatilityWeightingMatchSpecification() {
+        // Exact spec base reference curve (no shallow-eval +1.0 cushion)
+        assertEquals(100.0, AccuracyCalculator.moveAccuracy(50.0, 50.0), 0.01)
+        assertEquals(91.4, AccuracyCalculator.moveAccuracy(50.0, 48.0), 0.2)
+        assertEquals(79.8, AccuracyCalculator.moveAccuracy(50.0, 45.0), 0.2)
+        assertEquals(63.6, AccuracyCalculator.moveAccuracy(50.0, 40.0), 0.2)
+        assertEquals(40.0, AccuracyCalculator.moveAccuracy(50.0, 30.0), 0.2)
+
+        // Perfect game scores 100.0 for both sides
+        val flat = List(11) { 50.0 }
+        val (wFlat, bFlat) = AccuracyCalculator.computeGameAccuracy(flat)
+        assertEquals(100.0, wFlat, 0.01)
+        assertEquals(100.0, bFlat, 0.01)
+
+        // Single huge blunder severely lowers that player's accuracy via harmonic + volatility weighting
+        val blunderSeries = listOf(50.0, 50.0, 50.0, 50.0, 50.0, 15.0, 15.0)
+        val (wBlunder, bBlunder) = AccuracyCalculator.computeGameAccuracy(blunderSeries)
+        assertTrue("White accuracy ($wBlunder) should drop sharply after a 35% Win% blunder", wBlunder < 70.0)
+        assertEquals(100.0, bBlunder, 0.01)
     }
 }

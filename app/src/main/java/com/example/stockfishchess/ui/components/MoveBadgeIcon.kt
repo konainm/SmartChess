@@ -152,6 +152,67 @@ private val MissCrossBadgeIcon: ImageVector by lazy {
     }.build()
 }
 
+private val ForcedArrowBadgeIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "ForcedMoveArrow",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(fill = SolidColor(Color.White)) {
+            moveTo(4.2f, 9.4f)
+            curveTo(4.2f, 8.7f, 4.75f, 8.15f, 5.45f, 8.15f)
+            horizontalLineTo(12.1f)
+            verticalLineTo(5.15f)
+            curveTo(12.1f, 4.35f, 13.02f, 3.92f, 13.64f, 4.44f)
+            lineTo(20.15f, 11.24f)
+            curveTo(20.58f, 11.66f, 20.58f, 12.34f, 20.15f, 12.76f)
+            lineTo(13.64f, 19.56f)
+            curveTo(13.02f, 20.08f, 12.1f, 19.65f, 12.1f, 18.85f)
+            verticalLineTo(15.85f)
+            horizontalLineTo(5.45f)
+            curveTo(4.75f, 15.85f, 4.2f, 15.3f, 4.2f, 14.6f)
+            close()
+        }
+    }.build()
+}
+
+private val ForcedBadgeDarkColor = Color(0xFF769170)
+private val ForcedBadgeLightColor = Color(0xFF678262)
+
+@Composable
+fun ForcedMoveBadge(
+    size: Dp,
+    modifier: Modifier = Modifier,
+    onBoardSquare: Boolean = false
+) {
+    val isDark = LocalAppColors.current.isDark
+    val badgeColor = if (isDark) ForcedBadgeDarkColor else ForcedBadgeLightColor
+    val borderColor = when {
+        onBoardSquare -> Color(0xF5FFFFFF)
+        isDark -> Color(0xEEFFFFFF)
+        else -> Color(0x380F172A)
+    }
+    val borderWidth = if (size >= 20.dp) 1.3.dp else 1.dp
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(badgeColor)
+            .border(borderWidth, borderColor, CircleShape),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = ForcedArrowBadgeIcon,
+            contentDescription = "Forced Move",
+            tint = Color.White,
+            modifier = Modifier.size(size * 0.62f)
+        )
+    }
+}
+
 @Composable
 fun MoveClassificationBadge(
     classification: MoveClassification,

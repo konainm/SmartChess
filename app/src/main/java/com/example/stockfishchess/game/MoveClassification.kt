@@ -233,20 +233,81 @@ object OpeningBook {
     }
 }
 
+data class ClassifierConfig(
+    val preferNativeWdl: Boolean = false,
+    val bestEpTolerance: Double = 0.0001,
+    val brilliantMaxEpLoss: Double = 0.02,
+    val brilliantMinEpAfter: Double = 0.45,
+    val brilliantMaxPv2Ep: Double = 0.85,
+    val greatMinPvGap: Double = 0.12,
+    val greatMinEpAfter: Double = 0.40,
+    val greatMaxPv2Ep: Double = 0.80,
+    val missMinEpBefore: Double = 0.70,
+    val missHighAdvantageBypassEp: Double = 0.78,
+    val missMinEpLoss: Double = 0.15,
+    val missMinEpAfter: Double = 0.35,
+    val missMaxEpAfter: Double = 0.65,
+    val missMateMaxRemainingEp: Double = 0.95,
+    val excellentEpMax: Double = 0.02,
+    val goodEpMax: Double = 0.05,
+    val inaccuracyEpMax: Double = 0.10,
+    val mistakeEpMax: Double = 0.20
+)
+
 object MoveClassifier {
 
-    // Expected Points Loss (ΔEP) thresholds on the 0.00..1.00 Expected Points scale
-    private const val BEST_EP_TOLERANCE = 0.002
-    private const val GREAT_EP_TOLERANCE = 0.005
-    private const val BRILLIANT_EP_TOLERANCE = 0.02
-    private const val EXCELLENT_EP_MAX = 0.02
-    private const val INACCURACY_EP_DROP = 0.05
-    private const val MISTAKE_EP_DROP = 0.10
-    private const val MISS_EP_DROP = 0.14
-    private const val BLUNDER_EP_DROP = 0.20
-    private const val GREAT_ONLY_MOVE_GAP = 0.14
-    private const val GREAT_SWING_SECOND_GAP = 0.08
-    private const val MISS_SECOND_MOVE_GAP = 0.16
+    val defaultConfig: ClassifierConfig = ClassifierConfig()
+
+    /**
+     * Returns true when [boardBefore] has strictly one legal move available (forced / only move).
+     * Used strictly for visual badges in Game Viewer mode; never affects Game Analysis counts
+     * or accuracy calculations.
+     */
+    fun isForcedMove(boardBefore: Board): Boolean =
+        runCatching { MoveGenerator.generateLegalMoves(boardBefore).size == 1 }.getOrDefault(false)
+
+    /**
+     * Returns the set of 1-based ply indices where the position immediately before the move
+     * had strictly one legal move available.
+     */
+    fun findForcedPlies(fensByPly: List<String>, moveCount: Int): Set<Int> {
+        if (moveCount <= 0 || fensByPly.size < 2) return emptySet()
+        val maxPly = moveCount.coerceAtMost(fensByPly.size - 1)
+        val forced = HashSet<Int>()
+        val board = Board()
+        for (ply in 1..maxPly) {
+            val loaded = runCatching { board.loadFromFen(fensByPly[ply - 1]) }.isSuccess
+            if (loaded && isForcedMove(board)) {
+                forced.add(ply)
+            }
+        }
+        return forced
+    }
+
+    /**
+     * Returns true when [move] is a routine recapture on the exact square the opponent just
+     * moved to, so standard equal/obvious recaptures are not over-praised as Great Moves (!).
+     */
+    fun isTrivialRecapture(
+        boardBefore: Board,
+        move: Move,
+        previousMove: Move?
+    ): Boolean {
+        if (previousMove == null || move.to != previousMove.to) return false
+        val captured = boardBefore.getPiece(move.to)
+        if (captured == Piece.NONE) return false
+        val moved = boardBefore.getPiece(move.from)
+        val capturedValue = pieceValue(captured.pieceType)
+        val movedValue = pieceValue(moved.pieceType)
+        if (capturedValue <= 0) return false
+
+        // Only legal recapture on that square OR equal/winning value recapture is trivial
+        val legalCapturesOnSquare = runCatching {
+            MoveGenerator.generateLegalMoves(boardBefore).count { it.to == move.to }
+        }.getOrDefault(1)
+        if (legalCapturesOnSquare <= 1) return true
+        return capturedValue >= movedValue
+    }
 
     fun isOpeningBookMove(
         initialFen: String?,
@@ -275,7 +336,10 @@ object MoveClassifier {
         evalBefore: EngineEvaluation,
         evalAfter: EngineEvaluation,
         evalTwoPliesAgo: EngineEvaluation? = null,
-        isBookMoveOverride: Boolean? = null
+        isBookMoveOverride: Boolean? = null,
+        previousMove: Move? = null,
+        previousClassification: MoveClassification? = null,
+        config: ClassifierConfig = defaultConfig
     ): MoveClassification? {
         val moverSide = boardBefore.sideToMove
         val moverMateBefore = moverMateMoves(evalBefore, moverSide)
@@ -283,146 +347,143 @@ object MoveClassifier {
         val walkedIntoMate = (moverMateBefore == null || moverMateBefore >= 0) &&
             moverMateAfter != null && moverMateAfter < 0
 
-        // 1. Opening book moves (awarded automatically while continuously inside known theory,
-        // unless the move delivers checkmate or walks directly into forced mate).
+        // 1. Opening book moves (awarded continuously while inside known theory,
+        //    unless the move delivers checkmate or walks directly into forced mate).
         val isBook = isBookMoveOverride ?: isOpeningBookMove(initialFen, uciMovesUpToPly)
         if (isBook && !boardAfter.isMated && !walkedIntoMate) {
             return MoveClassification.BOOK
         }
 
-        val playedUci = NearbyProtocol.toUci(move)
-        val bestUci = evalBefore.bestMoveUci?.lowercase()
-        val isTopMove = bestUci != null && playedUci == bestUci
-
-        val epBest = moverExpectedPoints(evalBefore, moverSide)
-        val epPlayed = moverExpectedPoints(evalAfter, moverSide)
-        val epLoss = (epBest - epPlayed).coerceAtLeast(0.0)
-        val epSecond = moverSecondExpectedPoints(evalBefore, moverSide)
-        val secondEpDrop = if (epSecond != null) (epBest - epSecond).coerceAtLeast(0.0) else null
-        val epTwoPliesAgo = evalTwoPliesAgo?.let { moverExpectedPoints(it, moverSide) }
-
         val legalCount = runCatching { MoveGenerator.generateLegalMoves(boardBefore).size }.getOrDefault(10)
 
-        // 2. Walked into forced mate -> always Blunder (??)
-        if (walkedIntoMate) {
-            return MoveClassification.BLUNDER
-        }
-
-        // 3. Missed forced mate:
-        //    - If the player threw away mate and became losing (epPlayed < 0.40) -> Blunder (??)
-        //    - If the player missed mate while staying equal or winning -> Miss (✕)
-        val missedForcedMate = moverMateBefore != null && moverMateBefore > 0 &&
-            (moverMateAfter == null || moverMateAfter <= 0)
-        if (missedForcedMate) {
-            return if (epPlayed < 0.40) MoveClassification.BLUNDER else MoveClassification.MISS
-        }
-
-        // 4. Miss (✕): Failed to capitalize on a clear winning tactical opportunity / opponent error,
-        //    dropping significant Expected Points while remaining non-losing (epPlayed >= 0.45).
-        val hadWinningChance = epBest >= 0.72
-        val opponentGaveTactic = (epTwoPliesAgo != null && epTwoPliesAgo <= 0.62) ||
-            (secondEpDrop != null && secondEpDrop >= MISS_SECOND_MOVE_GAP)
-        if (hadWinningChance && opponentGaveTactic && epLoss >= MISS_EP_DROP && epPlayed >= 0.45) {
-            return MoveClassification.MISS
-        }
-
-        // 5. Blunder (??): >= 0.20 Expected Points lost
-        if (epLoss >= BLUNDER_EP_DROP) {
-            return MoveClassification.BLUNDER
-        }
-
-        // 6. Mistake (?): 0.10 <= ΔEP < 0.20
-        if (epLoss >= MISTAKE_EP_DROP) {
-            return MoveClassification.MISTAKE
-        }
-
-        // 7. Inaccuracy (?!): 0.05 <= ΔEP < 0.10
-        if (epLoss >= INACCURACY_EP_DROP) {
-            return MoveClassification.INACCURACY
-        }
-
-        // Forced single legal move is classified as Best (without Brilliant/Great praise)
+        // 2. Forced single legal move: classified as Best inside the 10-point system
+        //    (excluded from Brilliant/Great and immune to horizon-effect false blunders).
         if (legalCount <= 1) {
             return MoveClassification.BEST
         }
 
-        // 8. Brilliant (!!): Good piece sacrifice meeting all 3 Chess.com guardrails:
-        //    (1) Genuine material sacrifice (piece left en prise or offered for lesser value)
-        //    (2) Sound outcome (Best or virtually Best, ΔEP <= 0.02, and not losing after)
-        //    (3) Not already completely winning even without the sacrifice
-        val isSoundForBrilliant = (isTopMove || epLoss <= BRILLIANT_EP_TOLERANCE) &&
-            (epPlayed >= 0.48 || (moverMateAfter != null && moverMateAfter > 0))
-        val notAlreadyWonWithoutSacrifice = if (epSecond != null) {
-            epSecond < 0.82
-        } else {
-            epBest < 0.85
+        // 3. Walked into forced mate -> always Blunder (??)
+        if (walkedIntoMate) {
+            return MoveClassification.BLUNDER
         }
-        if (plyIndex >= 6 &&
-            isSoundForBrilliant &&
+
+        val playedUci = NearbyProtocol.toUci(move)
+        val bestUci = evalBefore.bestMoveUci?.lowercase()
+        val matchesPv1 = bestUci != null && playedUci == bestUci
+
+        val epBefore = moverExpectedPoints(evalBefore, moverSide, config.preferNativeWdl)
+        val epAfter = when {
+            boardAfter.isMated -> 1.0
+            boardAfter.isStaleMate || boardAfter.isDraw -> 0.5
+            else -> moverExpectedPoints(evalAfter, moverSide, config.preferNativeWdl)
+        }
+        val epLoss = (epBefore - epAfter).coerceAtLeast(0.0)
+        val epSecond = moverSecondExpectedPoints(evalBefore, moverSide, config.preferNativeWdl)
+        val secondEpDrop = if (epSecond != null) (epBefore - epSecond).coerceAtLeast(0.0) else null
+
+        // Guard against 1-ply horizon reversals where PV1 at ply i turns out to lose sharply at ply i+1
+        val effectiveMatchesPv1 = matchesPv1 && epLoss <= config.excellentEpMax
+
+        val hadForcedMate = moverMateBefore != null && moverMateBefore > 0
+        val stillHasForcedMate = boardAfter.isMated || (moverMateAfter != null && moverMateAfter > 0)
+
+        // 4. Brilliant (!!): Sound piece sacrifice meeting all 4 gates:
+        //    (1) Quality: Best or Excellent (matches PV1 or ΔEP <= 0.02)
+        //    (2) Genuine material sacrifice verified via SEE and/or PV after move (rejecting equal exchanges)
+        //    (3) Resulting position is not losing (EP_after >= 0.45 or delivers/keeps forced mate)
+        //    (4) Not already completely winning without it (EP(PV2) < 0.85)
+        val isSoundForBrilliant = (effectiveMatchesPv1 || epLoss <= config.brilliantMaxEpLoss) &&
+            (epAfter >= config.brilliantMinEpAfter || stillHasForcedMate)
+        val notAlreadyWonWithoutSacrifice = if (epSecond != null) {
+            epSecond < config.brilliantMaxPv2Ep
+        } else {
+            epBefore < config.brilliantMaxPv2Ep
+        }
+        if (isSoundForBrilliant &&
             notAlreadyWonWithoutSacrifice &&
-            isGenuinePieceSacrifice(boardBefore, boardAfter, move, moverSide, secondEpDrop)
+            isGenuinePieceSacrifice(
+                boardBefore = boardBefore,
+                boardAfter = boardAfter,
+                move = move,
+                moverSide = moverSide,
+                pvAfterMove = evalAfter.pvUci,
+                secondEpDrop = secondEpDrop
+            )
         ) {
             return MoveClassification.BRILLIANT
         }
 
-        // 9. Great Move (!): Best move that either:
-        //    (A) Is the "only good move" in a sharp position (MultiPV=2 gap >= 0.14 EP), OR
-        //    (B) Swings the game from losing -> equal or equal -> winning
-        val qualifiesAsBestForGreat = isTopMove || (epLoss <= GREAT_EP_TOLERANCE && bestUci != null)
-        if (qualifiesAsBestForGreat) {
-            val isOnlyGoodMove = secondEpDrop != null &&
-                secondEpDrop >= GREAT_ONLY_MOVE_GAP &&
-                epPlayed >= 0.35 &&
-                (epSecond == null || epSecond < 0.85)
-
-            val swungLosingToEqual = epTwoPliesAgo != null &&
-                epTwoPliesAgo <= 0.35 &&
-                epPlayed >= 0.48
-            val swungEqualToWinning = epTwoPliesAgo != null &&
-                epTwoPliesAgo <= 0.60 &&
-                (epPlayed >= 0.72 || (moverMateAfter != null && moverMateAfter > 0))
-            val swingRequiresPrecision = secondEpDrop == null || secondEpDrop >= GREAT_SWING_SECOND_GAP
-
-            if (isOnlyGoodMove || ((swungLosingToEqual || swungEqualToWinning) && swingRequiresPrecision)) {
+        // 5. Great Move (!): Critical game-altering only good move (excluding trivial recaptures):
+        //    (1) Matches PV1 (and not a trivial recapture)
+        //    (2) Large MultiPV gap: EP(PV1) - EP(PV2) >= 0.12
+        //    (3) Meaningful state: EP_after >= 0.40 and EP(PV2) < 0.80
+        val trivialRecapture = isTrivialRecapture(boardBefore, move, previousMove)
+        if (effectiveMatchesPv1 && !trivialRecapture) {
+            val isGreatViaMultiPv = epSecond != null &&
+                (epBefore - epSecond) >= config.greatMinPvGap &&
+                (epAfter >= config.greatMinEpAfter || stillHasForcedMate) &&
+                epSecond < config.greatMaxPv2Ep
+            if (isGreatViaMultiPv) {
                 return MoveClassification.GREAT
             }
 
-            // Fallback for legacy single-PV evaluations without MultiPV=2
-            if (secondEpDrop == null && legalCount >= 3 && isTopMove) {
-                val foundMate = moverMateAfter != null && moverMateAfter > 0 && plyIndex >= 5
-                val wasInCheck = boardBefore.isKingAttacked
-                val criticalDefense = wasInCheck && epPlayed >= 0.45 && epBest <= 0.65
+            // Fallback ONLY for legacy single-PV caches without MultiPV=2
+            if (epSecond == null && legalCount >= 3) {
+                val foundMate = stillHasForcedMate && !hadForcedMate && plyIndex >= 5
+                val criticalDefense = boardBefore.isKingAttacked && epAfter >= 0.45 && epBefore <= 0.65
                 if (foundMate || criticalDefense) {
                     return MoveClassification.GREAT
                 }
             }
         }
 
-        // 10. Best Move (★): Matches engine's #1 choice or ties it in evaluation (ΔEP <= 0.002)
-        if (isTopMove || epLoss <= BEST_EP_TOLERANCE) {
-            return MoveClassification.BEST
+        // 6. Miss (✕): Missed forced mate or failed to punish opponent's error / winning tactic
+        val opponentJustBlundered = when {
+            previousClassification != null -> previousClassification == MoveClassification.MISTAKE ||
+                previousClassification == MoveClassification.MISS ||
+                previousClassification == MoveClassification.BLUNDER
+            evalTwoPliesAgo != null -> {
+                val epTwoPliesAgo = moverExpectedPoints(evalTwoPliesAgo, moverSide, config.preferNativeWdl)
+                epTwoPliesAgo <= 0.62 && (epBefore - epTwoPliesAgo) >= 0.10
+            }
+            else -> false
+        }
+        val missedMate = hadForcedMate && !stillHasForcedMate && epAfter < config.missMateMaxRemainingEp
+        val missedWin = epBefore >= config.missMinEpBefore &&
+            epLoss >= config.missMinEpLoss &&
+            epAfter in config.missMinEpAfter..config.missMaxEpAfter &&
+            (opponentJustBlundered || epBefore >= config.missHighAdvantageBypassEp)
+        if (missedMate || missedWin) {
+            return MoveClassification.MISS
         }
 
-        // 11. Excellent (👍): Very close to engine's top move (0.002 < ΔEP <= 0.02)
-        if (epLoss <= EXCELLENT_EP_MAX) {
-            return MoveClassification.EXCELLENT
+        // 7. Standard Expected Points Loss (ΔEP) buckets
+        return when {
+            effectiveMatchesPv1 || epLoss <= config.bestEpTolerance -> MoveClassification.BEST
+            epLoss <= config.excellentEpMax -> MoveClassification.EXCELLENT
+            epLoss <= config.goodEpMax -> MoveClassification.GOOD
+            epLoss <= config.inaccuracyEpMax -> MoveClassification.INACCURACY
+            epLoss <= config.mistakeEpMax -> MoveClassification.MISTAKE
+            else -> MoveClassification.BLUNDER
         }
-
-        // 12. Good (✓): Solid move (0.02 < ΔEP < 0.05)
-        return MoveClassification.GOOD
     }
 
     /**
-     * Verifies Guardrail 1 of Brilliant moves: the move either places a piece (N/B/R/Q) where
-     * the opponent can legally capture it for a net material gain, OR intentionally leaves
-     * another friendly piece (N/B/R/Q) newly en prise.
+     * Implements the 3-part sacrifice detector from the Stockfish 19 specification:
+     * 1. Direct piece sacrifice (non-pawn N/B/R/Q offered with negative SEE or captured by
+     *    `pvAfterMove[0]` leaving the mover down >= 2 material after 2-3 plies).
+     * 2. Desperado / ignored threat (another friendly non-pawn was hanging before the move,
+     *    the player ignored saving it for a stronger threat, and `pvAfterMove[0]` captures it).
+     * 3. Rejects false-positive equal/winning exchanges where material after 2 plies of
+     *    `pvAfterMove` is >= 0 relative to before the move.
      */
-    private fun isGenuinePieceSacrifice(
+    internal fun isGenuinePieceSacrifice(
         boardBefore: Board,
         boardAfter: Board,
         move: Move,
         moverSide: Side,
-        secondEpDrop: Double?
+        pvAfterMove: List<String> = emptyList(),
+        secondEpDrop: Double? = null
     ): Boolean {
         if (boardAfter.isMated) return false
         val opponentLegalMoves = runCatching { MoveGenerator.generateLegalMoves(boardAfter) }
@@ -434,8 +495,51 @@ object MoveClassifier {
         val movedValue = pieceValue(movingPiece.pieceType)
         val capturedValue = pieceValue(capturedPiece.pieceType)
 
-        // Case A: Moved piece itself is offered on move.to for more than what it captured
+        val matBefore = materialBalanceFor(boardBefore, moverSide)
+        val pvFirstMove = pvAfterMove.firstOrNull()?.let {
+            NearbyProtocol.parseUciMove(it, boardAfter.sideToMove)
+        }
+        val pvFirstIsCapture = pvFirstMove != null && boardAfter.getPiece(pvFirstMove.to) != Piece.NONE
+
+        // Simulate up to 3 plies of pvAfterMove to measure material outcome if accepted
+        var matAfterPv2: Int? = null
+        var matAfterPv3: Int? = null
+        if (pvAfterMove.isNotEmpty()) {
+            val sim = boardAfter.clone()
+            for (idx in 0 until pvAfterMove.size.coerceAtMost(3)) {
+                val parsed = NearbyProtocol.parseUciMove(pvAfterMove[idx], sim.sideToMove) ?: break
+                if (!runCatching { sim.doMove(parsed) }.getOrDefault(false)) break
+                when (idx) {
+                    1 -> matAfterPv2 = materialBalanceFor(sim, moverSide)
+                    2 -> matAfterPv3 = materialBalanceFor(sim, moverSide)
+                }
+            }
+        }
+
+        // Rule 3: Avoid false positives on forced equal/winning exchanges when PV accepts & trades back evenly
+        if (pvFirstIsCapture && matAfterPv2 != null) {
+            val delta2 = matAfterPv2 - matBefore
+            val delta3 = matAfterPv3?.let { it - matBefore }
+            if (delta2 >= 0 && (delta3 == null || delta3 >= 0)) {
+                return false
+            }
+        }
+
+        // Rule 1: Direct piece sacrifice (non-pawn N/B/R/Q offered on move.to)
         if (movedValue >= 3 && movedValue > capturedValue && move.promotion == Piece.NONE) {
+            // 1A. PV-verified acceptance leaving mover down >= 2 material after 2-3 plies
+            if (pvFirstMove != null && pvFirstMove.to == move.to) {
+                val worstPvDelta = listOfNotNull(matAfterPv2, matAfterPv3)
+                    .minOfOrNull { it - matBefore }
+                if (worstPvDelta != null && worstPvDelta <= -2) {
+                    return true
+                }
+                if (matAfterPv2 == null && (movedValue - capturedValue) >= 2) {
+                    return true
+                }
+            }
+
+            // 1B. Negative static exchange evaluation (e.g., poisoned sacrifice that PV declines)
             val legalCapturersOfDest = opponentLegalMoves.filter { it.to == move.to }
             if (legalCapturersOfDest.isNotEmpty()) {
                 val lowestAttackerVal = legalCapturersOfDest.minOf { cap ->
@@ -443,16 +547,17 @@ object MoveClassifier {
                 }
                 val friendlyDefenders = boardAfter.squareAttackedBy(move.to, moverSide)
                 val isUndefended = friendlyDefenders == 0L
-                val attackedByCheaperPiece = lowestAttackerVal in 1 until movedValue
-                if (isUndefended || attackedByCheaperPiece) {
+                val netLossIfUndefended = movedValue - capturedValue
+                val netLossIfRecaptured = (movedValue - lowestAttackerVal) - capturedValue
+                val negativeSee = (isUndefended && netLossIfUndefended >= 2) ||
+                    (!isUndefended && lowestAttackerVal in 1 until movedValue && netLossIfRecaptured >= 2)
+                if (negativeSee) {
                     return true
                 }
             }
         }
 
-        // Case B: Another friendly piece (N/B/R/Q) was left newly en prise by this move
-        // Require the sacrifice line to be meaningfully better than the #2 alternative (when MultiPV=2 is available)
-        // so passive moves while a piece is already poisoned don't trigger repeated Brilliants.
+        // Rule 2: Desperado / ignored threat — another friendly non-pawn piece left hanging
         if (secondEpDrop != null && secondEpDrop < 0.03) return false
         val opponentSide = if (moverSide == Side.WHITE) Side.BLACK else Side.WHITE
         val capturesBySquare = opponentLegalMoves
@@ -463,7 +568,6 @@ object MoveClassifier {
             val targetPiece = boardAfter.getPiece(sq)
             val targetVal = pieceValue(targetPiece.pieceType)
             if (targetVal < 3) continue
-            // Piece must have been on that square before our move too
             if (boardBefore.getPiece(sq) != targetPiece) continue
 
             val lowestAttackerVal = capturers.minOf { cap ->
@@ -473,12 +577,21 @@ object MoveClassifier {
             val isHangingAfter = !defendedAfter || lowestAttackerVal in 1 until targetVal
             if (!isHangingAfter) continue
 
-            // Ensure the sacrifice wasn't already hanging the exact same way before our move,
-            // or that our move actively exposed/ignored an attack on it (and gained < targetVal).
-            val wasDefendedBefore = boardBefore.squareAttackedBy(sq, moverSide) != 0L
             val wasAttackedBefore = boardBefore.squareAttackedBy(sq, opponentSide) != 0L
+            val wasDefendedBefore = boardBefore.squareAttackedBy(sq, moverSide) != 0L
+
+            // 2A. PV-verified desperado: pvAfterMove[0] actually captures the ignored hanging piece
+            if (pvFirstMove != null && pvFirstMove.to == sq && capturedValue < targetVal) {
+                val worstPvDelta = listOfNotNull(matAfterPv2, matAfterPv3)
+                    .minOfOrNull { it - matBefore }
+                if (worstPvDelta == null || worstPvDelta <= -2) {
+                    return true
+                }
+            }
+
+            // 2B. Fallback when PV is unavailable (or PV declines the desperado)
             val newlyExposed = (!defendedAfter && wasDefendedBefore) || (wasAttackedBefore && capturedValue < targetVal)
-            if (newlyExposed && capturedValue < targetVal) {
+            if (pvAfterMove.isEmpty() && newlyExposed && (targetVal - capturedValue) >= 2) {
                 return true
             }
         }
@@ -486,13 +599,34 @@ object MoveClassifier {
         return false
     }
 
-    private fun moverExpectedPoints(eval: EngineEvaluation, moverSide: Side): Double {
-        val whiteEp = eval.whiteExpectedPoints()
+    private fun materialBalanceFor(board: Board, side: Side): Int {
+        var total = 0
+        for (sq in Square.entries) {
+            if (sq == Square.NONE) continue
+            val piece = board.getPiece(sq)
+            if (piece == Piece.NONE) continue
+            val v = pieceValue(piece.pieceType)
+            if (v >= 100 || v <= 0) continue
+            total += if (piece.pieceSide == side) v else -v
+        }
+        return total
+    }
+
+    private fun moverExpectedPoints(
+        eval: EngineEvaluation,
+        moverSide: Side,
+        preferNativeWdl: Boolean
+    ): Double {
+        val whiteEp = eval.whiteExpectedPoints(preferNativeWdl)
         return if (moverSide == Side.WHITE) whiteEp else 1.0 - whiteEp
     }
 
-    private fun moverSecondExpectedPoints(eval: EngineEvaluation, moverSide: Side): Double? {
-        val whiteSecondEp = eval.secondWhiteExpectedPoints() ?: return null
+    private fun moverSecondExpectedPoints(
+        eval: EngineEvaluation,
+        moverSide: Side,
+        preferNativeWdl: Boolean
+    ): Double? {
+        val whiteSecondEp = eval.secondWhiteExpectedPoints(preferNativeWdl) ?: return null
         return if (moverSide == Side.WHITE) whiteSecondEp else 1.0 - whiteSecondEp
     }
 
