@@ -30,7 +30,7 @@ APKs are automatically unit-tested, R8-optimized, signed, and published via GitH
 
 ### Interface, Accessibility & Privacy
 - **Zero Accounts & Privacy-First**: Play vs Engine, Nearby Multiplayer, Local Multiplayer, Custom Board, and full Game Analysis run **100% offline on-device**. Online Multiplayer uses silent Firebase Anonymous Auth with locked-down per-room rules and zero ads or tracking. Read our [Privacy Policy](PRIVACY_POLICY.md).
-- **Adaptive & Accessible UI**: Adapts cleanly across Android system font sizes (up to 200%) and display sizes, with WCAG-verified Light, Dark, and System themes; 5 board styles (Green, Blue, Wood, Brown, Purple); responsive portrait, landscape, and split-screen layouts; optional Pre-Move (off by default); Engine CPU Load indicator; and toggleable haptic feedback.
+- **Adaptive & Accessible UI**: Adapts cleanly across Android system font sizes (up to 200%) and display sizes, with WCAG-verified Light, Dark, and System themes; 5 board styles (Green, Blue, Wood, Brown, Purple); responsive portrait, landscape, and split-screen layouts; optional Pre-Move (off by default); Engine CPU Load indicator; and toggleable **Sound Feedback** (7 Tournament Walnut & Chess Clock earcons) and **Haptic Feedback**.
 
 ## Architecture & Tech Stack
 

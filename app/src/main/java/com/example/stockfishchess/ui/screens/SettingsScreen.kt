@@ -52,18 +52,21 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 
 @Composable
 fun SettingsScreen(
+    soundFeedbackEnabled: Boolean,
     hapticsEnabled: Boolean,
     showCpuUsage: Boolean,
     preMoveEnabled: Boolean,
     themeMode: ThemeMode,
     boardStyle: BoardStyle,
+    onPreviewSound: () -> Unit = {},
     onThemeModePreview: (ThemeMode?) -> Unit = {},
-    onSaveSettings: (Boolean, Boolean, Boolean, ThemeMode, BoardStyle) -> Unit,
+    onSaveSettings: (Boolean, Boolean, Boolean, Boolean, ThemeMode, BoardStyle) -> Unit,
     onBack: () -> Unit
 ) {
     val colors = LocalAppColors.current
     val haptic = LocalHapticFeedback.current
 
+    var localSoundFeedbackEnabled by remember { mutableStateOf(soundFeedbackEnabled) }
     var localHapticsEnabled by remember { mutableStateOf(hapticsEnabled) }
     var localShowCpuUsage by remember { mutableStateOf(showCpuUsage) }
     var localPreMoveEnabled by remember { mutableStateOf(preMoveEnabled) }
@@ -87,7 +90,8 @@ fun SettingsScreen(
 
     var showDiscardDialog by remember { mutableStateOf(false) }
 
-    val hasChanges = localHapticsEnabled != hapticsEnabled ||
+    val hasChanges = localSoundFeedbackEnabled != soundFeedbackEnabled ||
+        localHapticsEnabled != hapticsEnabled ||
         localShowCpuUsage != showCpuUsage ||
         localPreMoveEnabled != preMoveEnabled ||
         localThemeMode != themeMode ||
@@ -339,6 +343,31 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text("Sound Feedback", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary, fontWeight = FontWeight.SemiBold)
+                            Text("Subtle wood and chess clock sounds on moves and game events.", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                        }
+                        Switch(
+                            checked = localSoundFeedbackEnabled,
+                            onCheckedChange = {
+                                localSoundFeedbackEnabled = it
+                                triggerHaptic()
+                                if (it) onPreviewSound()
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = colors.buttonPrimaryBg
+                            )
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(20.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                             Text("Haptic Feedback", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary, fontWeight = FontWeight.SemiBold)
                             Text("Subtle vibration on moves, sliders, and button taps.", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
                         }
@@ -411,7 +440,14 @@ fun SettingsScreen(
                 onClick = {
                     didSave = true
                     triggerHaptic()
-                    onSaveSettings(localHapticsEnabled, localShowCpuUsage, localPreMoveEnabled, localThemeMode, localBoardStyle)
+                    onSaveSettings(
+                        localSoundFeedbackEnabled,
+                        localHapticsEnabled,
+                        localShowCpuUsage,
+                        localPreMoveEnabled,
+                        localThemeMode,
+                        localBoardStyle
+                    )
                     onBack()
                 },
                 enabled = hasChanges,

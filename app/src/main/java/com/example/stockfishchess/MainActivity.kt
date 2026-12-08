@@ -56,6 +56,7 @@ import com.example.stockfishchess.game.GameMode
 import com.example.stockfishchess.game.GameViewModel
 import com.example.stockfishchess.game.MoveClassification
 import com.example.stockfishchess.game.MoveClassifier
+import com.example.stockfishchess.game.MoveRecord
 import com.example.stockfishchess.game.OpeningBook
 import com.example.stockfishchess.game.SavedGame
 import com.example.stockfishchess.game.SavedGamesRepository
@@ -77,6 +78,8 @@ import com.example.stockfishchess.ui.screens.SavedGamesScreen
 import com.example.stockfishchess.ui.screens.SettingsScreen
 import com.example.stockfishchess.ui.theme.LocalAppColors
 import com.example.stockfishchess.ui.theme.StockfishChessTheme
+import com.example.stockfishchess.utils.ChessSound
+import com.example.stockfishchess.utils.ChessSoundManager
 import com.example.stockfishchess.utils.PgnExporter
 import com.example.stockfishchess.utils.SettingsManager
 import com.example.stockfishchess.utils.ThemeMode
@@ -96,6 +99,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var nearbyConnectionManager: NearbyConnectionManager
     private lateinit var onlineConnectionManager: OnlineConnectionManager
     private lateinit var savedGamesRepository: SavedGamesRepository
+    private lateinit var soundManager: ChessSoundManager
 
     private var pendingPgnContentToSave: String? = null
     private val createPgnDocumentLauncher = registerForActivityResult(
@@ -147,9 +151,11 @@ class MainActivity : ComponentActivity() {
         nearbyConnectionManager = NearbyConnectionManager(this)
         onlineConnectionManager = OnlineConnectionManager(this)
         savedGamesRepository = SavedGamesRepository(this)
+        soundManager = ChessSoundManager(this)
         handleSavePgnIntent(intent)
 
         setContent {
+            val soundFeedbackEnabled by settingsManager.soundFeedbackEnabledFlow.collectAsState(initial = true)
             val hapticsEnabled by settingsManager.hapticsEnabledFlow.collectAsState(initial = true)
             val showCpuUsage by settingsManager.showCpuUsageFlow.collectAsState(initial = true)
             val preMoveEnabled by settingsManager.preMoveEnabledFlow.collectAsState(initial = false)
@@ -404,6 +410,7 @@ class MainActivity : ComponentActivity() {
                 val latestNearbyAllowHints by rememberUpdatedState(nearbyAllowHints)
                 val latestNearbyPlayerName by rememberUpdatedState(nearbyPlayerName)
                 val latestPreMoveEnabled by rememberUpdatedState(preMoveEnabled)
+                val latestSoundFeedbackEnabled by rememberUpdatedState(soundFeedbackEnabled)
 
                 fun playMoveFeedback() {
                     if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -484,14 +491,44 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                fun playSound(sound: ChessSound) {
+                    soundManager.play(sound, latestSoundFeedbackEnabled)
+                }
+
+                fun playGameStartSound() {
+                    playSound(ChessSound.GAME_START)
+                }
+
+                fun resolveSoundForMove(
+                    record: MoveRecord?,
+                    resultingBoard: Board,
+                    gameOverMsg: String = ""
+                ): ChessSound = when {
+                    record?.isCheckmate == true ||
+                        resultingBoard.isMated ||
+                        gameOverMsg.startsWith("Checkmate", ignoreCase = true) -> ChessSound.CHECKMATE
+                    resultingBoard.isStaleMate ||
+                        resultingBoard.isDraw ||
+                        gameOverMsg.startsWith("Stalemate", ignoreCase = true) ||
+                        gameOverMsg.startsWith("Draw", ignoreCase = true) -> ChessSound.DRAW
+                    record?.isCheck == true -> ChessSound.CHECK
+                    record != null && record.san.startsWith("O-O") -> ChessSound.CASTLE
+                    record?.isCapture == true -> ChessSound.CAPTURE
+                    else -> ChessSound.MOVE
+                }
+
                 fun playBoardMoveHaptic() {
+                    val currentBoard = gameViewModel.board.value
+                    val lastRecord = gameViewModel.moveRecords.value.lastOrNull()
+                    val gameOverMsg = if (gameViewModel.isGameOver.value) gameViewModel.gameOverMessage.value else ""
+                    playSound(resolveSoundForMove(lastRecord, currentBoard, gameOverMsg))
+
                     val isCheckmate = gameViewModel.isGameOver.value &&
                         gameViewModel.gameOverMessage.value.startsWith("Checkmate")
                     if (isCheckmate) {
                         playCheckmateFeedback()
                         return
                     }
-                    val currentBoard = gameViewModel.board.value
                     val isCheck = currentBoard.getKingSquare(currentBoard.sideToMove) != Square.NONE &&
                         currentBoard.isKingAttacked
                     if (isCheck) {
@@ -609,6 +646,7 @@ class MainActivity : ComponentActivity() {
                                 localPlayerName = localName,
                                 opponentName = message.hostName
                             )
+                            playGameStartSound()
                             navController.navigate("game")
                         }
 
@@ -676,6 +714,7 @@ class MainActivity : ComponentActivity() {
                             ) {
                                 gameViewModel.onDrawAccepted()
                                 playMoveFeedback()
+                                playSound(ChessSound.DRAW)
                             }
                         }
 
@@ -716,6 +755,7 @@ class MainActivity : ComponentActivity() {
                                     allowHints = gameViewModel.allowHints.value
                                 )
                                 playMoveFeedback()
+                                playGameStartSound()
                             }
                         }
 
@@ -768,6 +808,7 @@ class MainActivity : ComponentActivity() {
                                         localPlayerName = hostName,
                                         opponentName = state.peerName
                                     )
+                                    playGameStartSound()
                                     if (navController.currentDestination?.route != "game") {
                                         navController.navigate("game")
                                     }
@@ -843,6 +884,7 @@ class MainActivity : ComponentActivity() {
                                         localPlayerName = hostName,
                                         opponentName = state.peerName
                                     )
+                                    playGameStartSound()
                                     if (navController.currentDestination?.route != "game") {
                                         navController.navigate("game")
                                     }
@@ -977,6 +1019,7 @@ class MainActivity : ComponentActivity() {
                                         isEngineThinking = false
                                         clearSessionAnalysis()
                                         gameViewModel.loadSavedGame(savedGame, replayOnly = false)
+                                        playGameStartSound()
                                         navController.navigate("game")
                                         if (gameViewModel.gameMode.value == GameMode.ONE_PLAYER) {
                                             triggerEngineMoveIfNeeded()
@@ -1082,6 +1125,7 @@ class MainActivity : ComponentActivity() {
                                             allowHints = if (is1PMode) true else allowHints,
                                             engineMaxThinkTimeSeconds = maxThinkTimeSeconds
                                         )
+                                        playGameStartSound()
                                         navController.navigate("game")
                                         if (is1PMode) {
                                             triggerEngineMoveIfNeeded()
@@ -1105,6 +1149,7 @@ class MainActivity : ComponentActivity() {
                                             customFen = fen,
                                             elo = elo
                                         )
+                                        playGameStartSound()
                                         navController.navigate("game")
                                         if (isEngineGame) {
                                             triggerEngineMoveIfNeeded()
@@ -1344,6 +1389,7 @@ class MainActivity : ComponentActivity() {
                                         stockfishEngine.stop()
                                         isEngineThinking = false
                                         if (gameViewModel.resumeFromReplay()) {
+                                            playGameStartSound()
                                             if (gameViewModel.gameMode.value == GameMode.ONE_PLAYER) {
                                                 triggerEngineMoveIfNeeded()
                                             }
@@ -1360,6 +1406,7 @@ class MainActivity : ComponentActivity() {
                                                 elo = selectedElo
                                             )
                                         ) {
+                                            playGameStartSound()
                                             if (selectedMode == GameMode.ONE_PLAYER) {
                                                 triggerEngineMoveIfNeeded()
                                             }
@@ -1439,6 +1486,25 @@ class MainActivity : ComponentActivity() {
                                     onNavigationOrUndo = {
                                         playMoveFeedback()
                                     },
+                                    onMoveNavigated = { targetIndex, previousIndex ->
+                                        playMoveFeedback()
+                                        if (targetIndex != previousIndex) {
+                                            val sound = if (targetIndex == 0 || targetIndex == previousIndex - 1) {
+                                                ChessSound.MOVE
+                                            } else {
+                                                val record = gameViewModel.moveRecords.value.getOrNull(targetIndex - 1)
+                                                val boardAtTarget = gameViewModel.displayedBoard.value
+                                                val atEnd = targetIndex == gameViewModel.moveHistory.value.size
+                                                val msg = if (atEnd && gameViewModel.isGameOver.value) {
+                                                    gameViewModel.gameOverMessage.value
+                                                } else {
+                                                    ""
+                                                }
+                                                resolveSoundForMove(record, boardAtTarget, msg)
+                                            }
+                                            playSound(sound)
+                                        }
+                                    },
                                     onBlockedPastMoveTap = {
                                         playDoubleVibrationFeedback()
                                     },
@@ -1489,6 +1555,7 @@ class MainActivity : ComponentActivity() {
                                         isEngineThinking = false
                                         clearSessionAnalysis()
                                         gameViewModel.resetGame()
+                                        playGameStartSound()
                                         triggerEngineMoveIfNeeded()
                                     },
                                     onSwapSidesAndMove = {
@@ -1540,6 +1607,7 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onAcceptDraw = {
                                         playMoveFeedback()
+                                        playSound(ChessSound.DRAW)
                                         sendRemoteMessage(NearbyMessage.AcceptDraw)
                                         gameViewModel.onDrawAccepted()
                                     },
@@ -1576,6 +1644,7 @@ class MainActivity : ComponentActivity() {
                                             timeIncrementSeconds = timeIncrementSeconds,
                                             allowHints = allowHints
                                         )
+                                        playGameStartSound()
                                     },
                                     onDeclineRematch = {
                                         playMoveFeedback()
@@ -1668,16 +1737,21 @@ class MainActivity : ComponentActivity() {
 
                             composable("settings") {
                                 SettingsScreen(
+                                    soundFeedbackEnabled = soundFeedbackEnabled,
                                     hapticsEnabled = hapticsEnabled,
                                     showCpuUsage = showCpuUsage,
                                     preMoveEnabled = preMoveEnabled,
                                     themeMode = themeMode,
                                     boardStyle = boardStyle,
+                                    onPreviewSound = {
+                                        soundManager.play(ChessSound.MOVE, enabled = true)
+                                    },
                                     onThemeModePreview = { previewThemeMode = it },
-                                    onSaveSettings = { newHaptics, newCpu, newPreMove, newTheme, newBoard ->
+                                    onSaveSettings = { newSound, newHaptics, newCpu, newPreMove, newTheme, newBoard ->
                                         previewThemeMode = newTheme
                                         scope.launch {
                                             settingsManager.updateAll(
+                                                soundFeedbackEnabled = newSound,
                                                 hapticsEnabled = newHaptics,
                                                 showCpuUsage = newCpu,
                                                 preMoveEnabled = newPreMove,
@@ -1708,6 +1782,7 @@ class MainActivity : ComponentActivity() {
             nearbyConnectionManager.release()
             onlineConnectionManager.disconnect(notifyPeer = true)
             onlineConnectionManager.release()
+            soundManager.release()
             stockfishEngine.destroy()
         }
     }

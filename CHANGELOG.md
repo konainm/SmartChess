@@ -5,6 +5,9 @@ All notable changes to **SmartChess** are documented in this file.
 ## [1.0.0] - 2026-12-07
 
 ### Added
+- **Tournament Walnut & Clock Earcons**:
+  - Added 7 subtle, low-latency acoustic sound effects (`SoundPool`) for **Game Start**, **Piece Move**, **Piece Capture**, **Castling**, **Check**, **Checkmate**, and **Draw / Stalemate** across live gameplay and Game Viewer / Move History navigation (with **Game Start** playing only when a live match begins, never when opening saved games or imported PGNs in Viewer mode).
+  - Added a **Sound Feedback** toggle above **Haptic Feedback** in Settings (enabled by default).
 - **Online & Nearby Connectivity Safeguards**:
   - Added live internet detection (`ConnectivityManager` + Firebase `.info/connected`) on the Online Multiplayer lobby with a **No Internet Connection** banner, quick **Network Settings** shortcut, and 12s room/handshake timeouts so users never wait indefinitely.
   - Added live Bluetooth & Wi-Fi radio monitoring on the Nearby Multiplayer lobby: shows no error when at least one radio is on, surfaces a **Bluetooth & Wi-Fi Are Off** banner with quick Settings shortcuts only when both are off, and adds 15s connection/confirmation timeouts.

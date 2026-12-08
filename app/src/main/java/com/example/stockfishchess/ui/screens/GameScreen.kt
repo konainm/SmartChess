@@ -249,6 +249,7 @@ fun GameScreen(
     onBackToMenu: () -> Unit,
     onMoveMade: () -> Unit,
     onNavigationOrUndo: () -> Unit = {},
+    onMoveNavigated: (targetIndex: Int, previousIndex: Int) -> Unit = { _, _ -> },
     onBlockedPastMoveTap: () -> Unit = {},
     onUndoMove: () -> Unit = {},
     onResignConfirmed: () -> Unit = {},
@@ -736,9 +737,11 @@ fun GameScreen(
                     duration = SnackbarDuration.Short
                 )
                 if (result == SnackbarResult.ActionPerformed) {
+                    val prevIdx = viewModel.currentViewIndex.value
+                    val latestIdx = viewModel.moveHistory.value.size
                     selectedSquare = null
-                    viewModel.navigateToMove(viewModel.moveHistory.value.size)
-                    onNavigationOrUndo()
+                    viewModel.navigateToMove(latestIdx)
+                    onMoveNavigated(viewModel.currentViewIndex.value, prevIdx)
                 }
             }
         } else if (isPlayersTurn && !isEngineThinking) {
@@ -971,9 +974,10 @@ fun GameScreen(
                         drawOfferSent = drawOfferSent,
                         rematchRequested = rematchRequested,
                         onNavigate = { target ->
+                            val prevIdx = viewModel.currentViewIndex.value
                             selectedSquare = null
                             viewModel.navigateToMove(target)
-                            onNavigationOrUndo()
+                            onMoveNavigated(viewModel.currentViewIndex.value, prevIdx)
                         },
                         onUndo = {
                             selectedSquare = null
@@ -1048,9 +1052,10 @@ fun GameScreen(
                             currentViewIndex = currentViewIndex,
                             moveClassifications = if (showLiveAnalysis) moveClassifications else emptyMap(),
                             onMoveClick = { targetIndex ->
+                                val prevIdx = viewModel.currentViewIndex.value
                                 selectedSquare = null
                                 viewModel.navigateToMove(targetIndex)
-                                onNavigationOrUndo()
+                                onMoveNavigated(viewModel.currentViewIndex.value, prevIdx)
                             },
                             listState = listState,
                             modifier = if (canFitRightPaneWithoutScroll) {
@@ -1241,9 +1246,10 @@ fun GameScreen(
                         drawOfferSent = drawOfferSent,
                         rematchRequested = rematchRequested,
                         onNavigate = { target ->
+                            val prevIdx = viewModel.currentViewIndex.value
                             selectedSquare = null
                             viewModel.navigateToMove(target)
-                            onNavigationOrUndo()
+                            onMoveNavigated(viewModel.currentViewIndex.value, prevIdx)
                         },
                         onUndo = {
                             selectedSquare = null
@@ -1318,9 +1324,10 @@ fun GameScreen(
                             currentViewIndex = currentViewIndex,
                             moveClassifications = if (showLiveAnalysis) moveClassifications else emptyMap(),
                             onMoveClick = { targetIndex ->
+                                val prevIdx = viewModel.currentViewIndex.value
                                 selectedSquare = null
                                 viewModel.navigateToMove(targetIndex)
-                                onNavigationOrUndo()
+                                onMoveNavigated(viewModel.currentViewIndex.value, prevIdx)
                             },
                             listState = listState,
                             modifier = if (canFitPortraitWithoutScroll) {
@@ -1986,9 +1993,10 @@ fun GameScreen(
                         currentViewIndex = currentViewIndex,
                         moveClassifications = if (showLiveAnalysis) moveClassifications else emptyMap(),
                         onMoveClick = { targetIndex ->
+                            val prevIdx = viewModel.currentViewIndex.value
                             selectedSquare = null
                             viewModel.navigateToMove(targetIndex)
-                            onNavigationOrUndo()
+                            onMoveNavigated(viewModel.currentViewIndex.value, prevIdx)
                             showMoveHistoryDialog = false
                         },
                         listState = dialogListState,

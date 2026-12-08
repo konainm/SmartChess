@@ -47,6 +47,7 @@ enum class BoardStyle(
 
 class SettingsManager(private val context: Context) {
     companion object {
+        val SOUND_FEEDBACK_ENABLED = booleanPreferencesKey("sound_feedback_enabled")
         val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
         val SHOW_CPU_USAGE = booleanPreferencesKey("show_cpu_usage")
         val PRE_MOVE_ENABLED = booleanPreferencesKey("pre_move_enabled")
@@ -54,6 +55,11 @@ class SettingsManager(private val context: Context) {
         val BOARD_STYLE = stringPreferencesKey("board_style")
         val NEARBY_DISPLAY_NAME = stringPreferencesKey("nearby_display_name")
     }
+
+    val soundFeedbackEnabledFlow: Flow<Boolean> = context.dataStore.data
+        .map { preferences ->
+            preferences[SOUND_FEEDBACK_ENABLED] ?: true
+        }
 
     val hapticsEnabledFlow: Flow<Boolean> = context.dataStore.data
         .map { preferences ->
@@ -97,6 +103,7 @@ class SettingsManager(private val context: Context) {
     }
 
     suspend fun updateAll(
+        soundFeedbackEnabled: Boolean,
         hapticsEnabled: Boolean,
         showCpuUsage: Boolean,
         preMoveEnabled: Boolean,
@@ -104,6 +111,7 @@ class SettingsManager(private val context: Context) {
         boardStyle: BoardStyle
     ) {
         context.dataStore.edit { preferences ->
+            preferences[SOUND_FEEDBACK_ENABLED] = soundFeedbackEnabled
             preferences[HAPTICS_ENABLED] = hapticsEnabled
             preferences[SHOW_CPU_USAGE] = showCpuUsage
             preferences[PRE_MOVE_ENABLED] = preMoveEnabled
