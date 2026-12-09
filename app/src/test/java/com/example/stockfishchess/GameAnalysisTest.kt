@@ -66,7 +66,7 @@ class GameAnalysisTest {
             EngineEvaluation(whiteCentipawns = 40, bestMoveUci = "c1e3"),
             EngineEvaluation(whiteCentipawns = 35, bestMoveUci = "c5b6"),
             EngineEvaluation(whiteCentipawns = 40, bestMoveUci = "d1d2"),
-            EngineEvaluation(whiteCentipawns = 40, bestMoveUci = "h7h6"),
+            EngineEvaluation(whiteCentipawns = 40, bestMoveUci = "a7a6"), // Black plays h7h6 instead of best a7a6
             EngineEvaluation(whiteCentipawns = 480, bestMoveUci = "c4f7") // Black's last move drops badly
         )
 
@@ -181,5 +181,29 @@ class GameAnalysisTest {
         assertNotNull(rehydrated)
         assertEquals(result.whiteAccuracy, rehydrated!!.whiteAccuracy, 0.01)
         assertEquals(result.blackAccuracy, rehydrated.blackAccuracy, 0.01)
+    }
+
+    @Test
+    fun partitionAnalysisChunksIsDeviceIndependentAndCoversAllPlies() {
+        // 80 non-terminal plies + 1 terminal checkmate ply -> always 4 balanced chunks of 20 non-terminal plies
+        val longGame = BooleanArray(81) { it == 80 }
+        val longChunks = GameAnalyzer.partitionAnalysisChunks(longGame)
+        assertEquals(4, longChunks.size)
+        assertEquals(listOf(0..19, 20..39, 40..59, 60..80), longChunks)
+        assertEquals((0..80).toList(), longChunks.flatten())
+
+        // Short games scale down cleanly while still covering every ply contiguously
+        val tinyGame = BooleanArray(7) { it == 6 } // 6 non-terminal -> 1 chunk
+        assertEquals(listOf(0..6), GameAnalyzer.partitionAnalysisChunks(tinyGame))
+
+        val shortGame = BooleanArray(13) { it == 12 } // 12 non-terminal -> 2 chunks of 6
+        assertEquals(listOf(0..5, 6..12), GameAnalyzer.partitionAnalysisChunks(shortGame))
+
+        val mediumGame = BooleanArray(19) { it == 18 } // 18 non-terminal -> 3 chunks of 6
+        assertEquals(listOf(0..5, 6..11, 12..18), GameAnalyzer.partitionAnalysisChunks(mediumGame))
+
+        // All-terminal or empty returns empty list
+        assertTrue(GameAnalyzer.partitionAnalysisChunks(BooleanArray(0)).isEmpty())
+        assertTrue(GameAnalyzer.partitionAnalysisChunks(booleanArrayOf(true, true)).isEmpty())
     }
 }

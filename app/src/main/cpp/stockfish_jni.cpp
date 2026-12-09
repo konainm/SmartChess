@@ -10,6 +10,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "attacks.h"
@@ -36,6 +37,7 @@ constexpr size_t kMaxFenLength = 160;
 struct EvalSlotState {
     std::mutex mutex;
     std::string bestMove;
+    std::string exactBestMove;
     int lastDepth = 0;
     int lastSelDepth = 0;
     uint64_t lastNodes = 0;
@@ -58,6 +60,7 @@ struct EvalSlotState {
     void reset() {
         std::lock_guard<std::mutex> lock(mutex);
         bestMove.clear();
+        exactBestMove.clear();
         lastDepth = 0;
         lastSelDepth = 0;
         lastNodes = 0;
@@ -85,8 +88,10 @@ struct EvalSlotState {
             ? ("mate:" + std::to_string(lastScoreValue))
             : ("cp:" + std::to_string(lastScoreValue));
         encoded += "|";
-        if (!bestMove.empty() && bestMove != "(none)") {
-            encoded += bestMove;
+        const std::string& resolvedBest =
+            (!bestMove.empty() && bestMove != "(none)") ? bestMove : exactBestMove;
+        if (!resolvedBest.empty() && resolvedBest != "(none)") {
+            encoded += resolvedBest;
         }
         encoded += "|";
         if (hasSecondScore) {
@@ -125,6 +130,7 @@ std::shared_ptr<Stockfish::Engine> g_engine;
 std::shared_ptr<EvalSlotState> g_primaryState = std::make_shared<EvalSlotState>();
 std::vector<std::shared_ptr<AnalysisWorker>> g_extraWorkers;
 std::atomic<int64_t> g_activePoolId{0};
+std::atomic<uint64_t> g_singleEvalGeneration{0};
 
 int64_t g_engineOwnerId = 0;
 std::string g_filesDir;
@@ -176,6 +182,32 @@ std::string extractLeadingPvCsv(std::string_view pvView, size_t maxMoves = 4) {
         }
     }
     return out;
+}
+
+int scoreRank(bool isMate, int value) {
+    if (!isMate) return value;
+    if (value > 0) return 1000000 - value;
+    if (value < 0) return -1000000 - value;
+    return -1000000;
+}
+
+std::pair<bool, int> extractScorePair(const Stockfish::Score& score) {
+    bool isMate = false;
+    int value = 0;
+    score.visit([&isMate, &value](const auto& s) {
+        using T = std::decay_t<decltype(s)>;
+        if constexpr (std::is_same_v<T, Stockfish::Score::InternalUnits>) {
+            isMate = false;
+            value = s.value;
+        } else if constexpr (std::is_same_v<T, Stockfish::Score::Mate>) {
+            isMate = true;
+            value = (s.plies > 0) ? (s.plies + 1) / 2 : (s.plies - 1) / 2;
+        } else if constexpr (std::is_same_v<T, Stockfish::Score::Tablebase>) {
+            isMate = false;
+            value = s.win ? 2000 : -2000;
+        }
+    });
+    return {isMate, value};
 }
 
 void recordPrimaryScoreLocked(EvalSlotState& state, const Stockfish::Score& score) {
@@ -244,8 +276,15 @@ void attachCallbacks(Stockfish::Engine& engine, std::shared_ptr<EvalSlotState> s
         state->lastNps = info.nps;
         state->lastTimeMs = info.timeMs;
         const bool isExact = info.bound.empty();
+        const bool isLowerBound = (info.bound == "lowerbound");
         if (info.multiPV <= 1) {
-            if (isExact || !state->hasExactLastScore) {
+            bool improvingLowerBound = false;
+            if (isLowerBound && state->hasLastScore) {
+                auto [newIsMate, newVal] = extractScorePair(info.score);
+                improvingLowerBound =
+                    scoreRank(newIsMate, newVal) > scoreRank(state->lastScoreIsMate, state->lastScoreValue);
+            }
+            if (isExact || !state->hasExactLastScore || improvingLowerBound) {
                 recordPrimaryScoreLocked(*state, info.score);
                 if (isExact) {
                     state->hasExactLastScore = true;
@@ -255,6 +294,13 @@ void attachCallbacks(Stockfish::Engine& engine, std::shared_ptr<EvalSlotState> s
                 }
                 if (!info.pv.empty()) {
                     state->lastPv = extractLeadingPvCsv(info.pv, 4);
+                    auto commaPos = state->lastPv.find(',');
+                    std::string firstPvMove = (commaPos == std::string::npos)
+                        ? state->lastPv
+                        : state->lastPv.substr(0, commaPos);
+                    if (firstPvMove.size() >= 4 && firstPvMove.size() <= 5) {
+                        state->exactBestMove = std::move(firstPvMove);
+                    }
                 }
             }
         } else if (info.multiPV == 2) {
@@ -846,6 +892,7 @@ Java_com_example_stockfishchess_engine_StockfishEngine_nativeEvaluatePosition(
     applyShowWdl(*engine, true);
     applyMultiPV(*engine, 2);
 
+    const uint64_t myGen = g_singleEvalGeneration.fetch_add(1) + 1;
     std::string encoded = runDeterministicSearch(
         *engine,
         *g_primaryState,
@@ -855,11 +902,96 @@ Java_com_example_stockfishchess_engine_StockfishEngine_nativeEvaluatePosition(
         maxNodes,
         clearHashBefore == JNI_TRUE);
 
-    if (encoded.empty()) {
+    // Reject interrupted/aborted evaluations so partial Depth-1 moves are never returned or cached.
+    if (g_singleEvalGeneration.load() != myGen || encoded.empty()) {
         return nullptr;
     }
     LOGD("nativeEvaluatePosition -> %s", encoded.c_str());
     return env->NewStringUTF(encoded.c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_stockfishchess_engine_StockfishEngine_nativeGetLiveHint(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring startFenStr,
+    jstring movesSpaceSeparatedStr,
+    jint maxDepth,
+    jlong maxNodes) {
+    std::string startFen;
+    if (!readJString(env, startFenStr, startFen) || startFen.empty() || startFen.size() > kMaxFenLength) {
+        LOGE("Invalid startFen parameter in nativeGetLiveHint");
+        return nullptr;
+    }
+    std::string movesRaw;
+    if (movesSpaceSeparatedStr != nullptr) {
+        readJString(env, movesSpaceSeparatedStr, movesRaw);
+    }
+    std::vector<std::string> moves = parseMovesSpaceSeparated(movesRaw);
+
+    std::lock_guard<std::mutex> lock(g_engineMutex);
+    std::shared_ptr<Stockfish::Engine> engine;
+    {
+        std::lock_guard<std::mutex> ptrLock(g_ptrMutex);
+        engine = g_engine;
+    }
+    if (!engine) {
+        LOGE("Engine not initialized in nativeGetLiveHint");
+        return nullptr;
+    }
+
+    // Run on all CPU cores with the existing optimal hash and MultiPV=1 so Live Hints
+    // stay fast (~0.2-0.4s) with zero thread/hash thrashing against 1P Engine moves.
+    applyThreads(*engine, g_defaultThreads);
+    applyHashMB(*engine, g_defaultHashMB);
+    applyStrengthOptions(*engine, false, 20, -1);
+    applyShowWdl(*engine, false);
+    applyMultiPV(*engine, 1);
+
+    const uint64_t myGen = g_singleEvalGeneration.fetch_add(1) + 1;
+    g_primaryState->reset();
+
+    auto posErr = engine->set_position(startFen, moves);
+    if (posErr.has_value()) {
+        LOGE("Invalid position rejected by nativeGetLiveHint");
+        return nullptr;
+    }
+
+    Stockfish::Search::LimitsType limits;
+    limits.startTime = Stockfish::now();
+    limits.movetime = 0;
+    if (maxDepth > 0) {
+        limits.depth = std::clamp(static_cast<int>(maxDepth), 1, 30);
+    }
+    if (maxNodes > 0) {
+        limits.nodes = static_cast<uint64_t>(std::clamp<jlong>(maxNodes, 10000, 5000000));
+    }
+    if (limits.depth == 0 && limits.nodes == 0) {
+        limits.depth = 20;
+        limits.nodes = 3000000;
+    }
+
+    engine->go(limits);
+    engine->wait_for_search_finished();
+
+    // Reject interrupted/aborted hints so partial Depth-1 moves are never returned or cached.
+    if (g_singleEvalGeneration.load() != myGen) {
+        return nullptr;
+    }
+
+    std::string result;
+    {
+        std::lock_guard<std::mutex> stateLock(g_primaryState->mutex);
+        result = (!g_primaryState->bestMove.empty() && g_primaryState->bestMove != "(none)")
+            ? g_primaryState->bestMove
+            : g_primaryState->exactBestMove;
+    }
+
+    if (result.empty() || result == "(none)") {
+        return nullptr;
+    }
+    LOGD("nativeGetLiveHint -> %s", result.c_str());
+    return env->NewStringUTF(result.c_str());
 }
 
 JNIEXPORT void JNICALL
@@ -870,6 +1002,7 @@ Java_com_example_stockfishchess_engine_StockfishEngine_nativeStop(
     if (g_activePoolId.load() != 0) {
         return;
     }
+    g_singleEvalGeneration.fetch_add(1);
     std::shared_ptr<Stockfish::Engine> engine;
     {
         std::lock_guard<std::mutex> ptrLock(g_ptrMutex);
@@ -884,6 +1017,7 @@ JNIEXPORT void JNICALL
 Java_com_example_stockfishchess_engine_StockfishEngine_nativeDestroy(
     JNIEnv* /* env */, jobject /* thiz */, jlong ownerId) {
     g_activePoolId.store(0);
+    g_singleEvalGeneration.fetch_add(1);
     teardownExtraWorkers();
 
     std::shared_ptr<Stockfish::Engine> engineToStop;

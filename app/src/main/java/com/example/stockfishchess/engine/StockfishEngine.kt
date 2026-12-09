@@ -277,6 +277,12 @@ class StockfishEngine(private val context: Context) {
         hashMB: Int,
         clearHashBefore: Boolean
     ): String?
+    private external fun nativeGetLiveHint(
+        startFen: String,
+        movesSpaceSeparated: String,
+        maxDepth: Int,
+        maxNodes: Long
+    ): String?
     private external fun nativeStop()
     private external fun nativeDestroy(ownerId: Long)
 
@@ -439,6 +445,27 @@ class StockfishEngine(private val context: Context) {
         val sp = fen.indexOf(' ')
         val isBlackToMove = sp > 0 && fen.getOrNull(sp + 1) == 'b'
         EngineEvaluation.parseNativeScore(raw, isBlackToMove)
+    }
+
+    /**
+     * Multi-core `MultiPV = 1` best-move search for live gameplay Hints (using all CPU cores and
+     * the existing optimal hash table with full move-history repetition context and stop safety).
+     */
+    suspend fun getLiveHint(
+        startFen: String,
+        uciMovesUpToPosition: List<String> = emptyList(),
+        maxDepth: Int = 20,
+        maxNodes: Long = 3_000_000L
+    ): String? = withContext(Dispatchers.IO) {
+        if (!FenValidator.isStructurallyValid(startFen)) return@withContext null
+        if (!isNativeEngineAlive() && !start()) return@withContext null
+        val movesArg = if (uciMovesUpToPosition.isEmpty()) "" else uciMovesUpToPosition.joinToString(" ")
+        nativeGetLiveHint(
+            startFen = startFen,
+            movesSpaceSeparated = movesArg,
+            maxDepth = maxDepth,
+            maxNodes = maxNodes
+        )?.trim()?.lowercase()?.takeIf { it.length in 4..5 }
     }
 
     fun stop() {

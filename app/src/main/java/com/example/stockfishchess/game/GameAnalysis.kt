@@ -81,6 +81,42 @@ data class GameAnalysisResult(
 object GameAnalyzer {
 
     /**
+     * Deterministically partitions `0 until isTerminal.size` into up to [maxLogicalChunks]
+     * contiguous ranges with balanced non-terminal ply counts. Because the logical chunk layout
+     * depends solely on the game (never on device RAM or CPU core count), every device executes
+     * the exact same per-chunk transposition-table sequence and produces identical evaluations.
+     */
+    fun partitionAnalysisChunks(
+        isTerminal: BooleanArray,
+        maxLogicalChunks: Int = 4
+    ): List<IntRange> {
+        val nonTerminalCount = isTerminal.count { !it }
+        if (isTerminal.isEmpty() || nonTerminalCount == 0) return emptyList()
+
+        val chunkCount = (nonTerminalCount / 6).coerceIn(1, maxLogicalChunks.coerceAtLeast(1))
+        val chunks = ArrayList<IntRange>(chunkCount)
+        var chunkStart = 0
+        var cumulativeWeight = 0
+        for (c in 0 until chunkCount) {
+            if (chunkStart >= isTerminal.size) break
+            if (c == chunkCount - 1) {
+                chunks.add(chunkStart until isTerminal.size)
+                break
+            }
+            val targetCum = ((nonTerminalCount.toLong() * (c + 1)) / chunkCount).toInt().coerceAtLeast(1)
+            var end = chunkStart
+            while (end < isTerminal.size - 1) {
+                if (!isTerminal[end]) cumulativeWeight++
+                if (cumulativeWeight >= targetCum) break
+                end++
+            }
+            chunks.add(chunkStart..end)
+            chunkStart = end + 1
+        }
+        return chunks
+    }
+
+    /**
      * Reconstructs the sequence of FENs (`size == moves.size + 1`) and parsed [Move]s from a request.
      */
     fun buildPositions(initialFen: String, uciMoves: List<String>): Pair<List<String>, List<Move>> {
@@ -165,9 +201,10 @@ object GameAnalyzer {
                 }
             }
 
-            // Exclude Opening Book and Forced (only-legal) moves from the accuracy denominator
-            // so theory or single-legal-move replies neither inflate nor distort game accuracy.
-            if (isForced || classification == MoveClassification.BOOK) {
+            // Exclude Forced (only-legal) moves from the accuracy denominator so single-legal replies
+            // never affect game accuracy. Opening book moves remain on the continuous curve (matching
+            // Lichess) so long opening theory does not shrink the denominator or distort blunders.
+            if (isForced) {
                 skipMask[ply - 1] = true
             }
         }
@@ -201,11 +238,11 @@ object GameAnalyzer {
 }
 
 /**
- * Lichess-style per-move and game-level accuracy calculator using:
- * 1. Continuous base curve: `clamp(103.1668 * exp(-0.04354 * ΔW) - 3.1669, 0, 100)`
+ * Per-move and game-level accuracy calculator using Lichess's open-source standard:
+ * 1. Pure continuous base curve: `clamp(103.1668 * exp(-0.04354 * ΔW) - 3.1669, 0, 100)`
  * 2. Sliding-window White-POV Win% volatility weighting (`windowSize = clamp(totalMoves / 10, 2, 8)`,
  *    `σ ∈ [0.5, 12.0]`)
- * 3. 50/50 blend of Volatility-Weighted Mean and Harmonic Mean (floored at 1.0).
+ * 3. Equal 50% Volatility-Weighted Mean / 50% Floored Harmonic Mean blend (floor `5.0`).
  */
 object AccuracyCalculator {
 
@@ -261,7 +298,7 @@ object AccuracyCalculator {
                 }
             }
 
-            val weight = weights.getOrElse(i) { weights.lastOrNull() ?: 1.0 }
+            val weight = weights.getOrElse(i) { weights.lastOrNull() ?: 0.5 }
             if (mover == Side.WHITE) {
                 whiteEntries += acc to weight
             } else {
@@ -287,9 +324,9 @@ object AccuracyCalculator {
         val weightSum = entries.sumOf { it.second }
         if (weightSum <= 0.0) return 0.0
         val weightedMean = entries.sumOf { (acc, w) -> acc * w } / weightSum
-        val reciprocalSum = entries.sumOf { (acc, _) -> 1.0 / max(1.0, acc) }
+        val reciprocalSum = entries.sumOf { (acc, _) -> 1.0 / max(5.0, acc) }
         val harmonicMean = entries.size / reciprocalSum
-        val blended = ((weightedMean + harmonicMean) / 2.0).coerceIn(0.0, 100.0)
+        val blended = (0.5 * weightedMean + 0.5 * harmonicMean).coerceIn(0.0, 100.0)
         return ((blended * 10.0).roundToInt() / 10.0).coerceIn(0.0, 100.0)
     }
 
@@ -313,6 +350,11 @@ object GameAnalysisCodec {
     private const val PREFIX_V5 = "GA5"
     private const val PREFIX_V6 = "GA6"
     private const val PREFIX_V7 = "GA7"
+    private const val PREFIX_V8 = "GA8"
+    private const val PREFIX_V9 = "GA9"
+    private const val PREFIX_V10 = "GA10"
+    private const val PREFIX_V11 = "GA11"
+    private const val PREFIX_V12 = "GA12"
 
     private fun encodeWdl(wdl: Wdl?): String =
         if (wdl != null) "${wdl.win}.${wdl.draw}.${wdl.loss}" else ""
@@ -338,7 +380,7 @@ object GameAnalysisCodec {
 
     fun encode(result: GameAnalysisResult): String {
         val sb = StringBuilder()
-        sb.append(PREFIX_V7).append(';')
+        sb.append(PREFIX_V12).append(';')
         sb.append((result.whiteAccuracy * 10.0).roundToInt()).append(',')
         sb.append((result.blackAccuracy * 10.0).roundToInt()).append(",0,0;")
 
@@ -393,7 +435,12 @@ object GameAnalysisCodec {
                 version != PREFIX_V4 &&
                 version != PREFIX_V5 &&
                 version != PREFIX_V6 &&
-                version != PREFIX_V7)
+                version != PREFIX_V7 &&
+                version != PREFIX_V8 &&
+                version != PREFIX_V9 &&
+                version != PREFIX_V10 &&
+                version != PREFIX_V11 &&
+                version != PREFIX_V12)
         ) {
             return null
         }
@@ -471,14 +518,18 @@ object GameAnalysisCodec {
             }
         }
 
-        // Legacy GA1 / GA2 used the old 6-category ordinal table; GA4 used SF19 steep WDL;
-        // GA5 padded Book/Best moves at 100%; GA6 included the +1.0 shallow-eval cushion.
-        // Re-derive the 10-category classifications and exact base-curve accuracy from saved evals.
+        // Legacy GA1-GA11 (except GA3) re-derive classifications and accuracy from saved evals
+        // so Lichess's standard σ ∈ [0.5, 12.0] & 50/50 blend apply immediately on open.
         if (version == PREFIX_V1 ||
             version == PREFIX_V2 ||
             version == PREFIX_V4 ||
             version == PREFIX_V5 ||
-            version == PREFIX_V6
+            version == PREFIX_V6 ||
+            version == PREFIX_V7 ||
+            version == PREFIX_V8 ||
+            version == PREFIX_V9 ||
+            version == PREFIX_V10 ||
+            version == PREFIX_V11
         ) {
             return GameAnalyzer.computeResult(
                 request = request,

@@ -212,18 +212,32 @@ class MainActivity : ComponentActivity() {
 
                 var isEngineThinking by remember { mutableStateOf(false) }
                 var searchToken by rememberSaveable { mutableIntStateOf(0) }
+                var activeHintJob by remember { mutableStateOf<Job?>(null) }
+                val activeForegroundEngineRequests = remember { AtomicInteger(0) }
 
                 var sharedEvalCache by remember { mutableStateOf<Map<String, EngineEvaluation>>(emptyMap()) }
+                var liveHintCache by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
                 var pendingAnalysisRequest by remember { mutableStateOf<GameAnalysisRequest?>(null) }
                 var completedAnalysisResult by remember { mutableStateOf<GameAnalysisResult?>(null) }
                 var isRunningGameAnalysis by remember { mutableStateOf(false) }
+                var analysisError by remember { mutableStateOf<String?>(null) }
                 var analysisProgressDone by remember { mutableIntStateOf(0) }
                 var analysisProgressTotal by remember { mutableIntStateOf(0) }
                 var analysisJob by remember { mutableStateOf<Job?>(null) }
                 var activeAnalysisPoolId by remember { mutableStateOf(0L) }
                 var lastSavedLiveGameId by remember { mutableStateOf<String?>(null) }
 
+                fun cancelForegroundSearch() {
+                    activeHintJob?.cancel()
+                    activeHintJob = null
+                    searchToken++
+                    stockfishEngine.stop()
+                    isEngineThinking = false
+                }
+
                 fun clearSessionAnalysis() {
+                    activeHintJob?.cancel()
+                    activeHintJob = null
                     analysisJob?.cancel()
                     analysisJob = null
                     if (activeAnalysisPoolId != 0L) {
@@ -231,8 +245,11 @@ class MainActivity : ComponentActivity() {
                         activeAnalysisPoolId = 0L
                     }
                     isRunningGameAnalysis = false
+                    analysisError = null
                     pendingAnalysisRequest = null
                     completedAnalysisResult = null
+                    sharedEvalCache = emptyMap()
+                    liveHintCache = emptyMap()
                     lastSavedLiveGameId = null
                 }
 
@@ -283,9 +300,7 @@ class MainActivity : ComponentActivity() {
                         stockfishEngine.stopAnalysisPool(activeAnalysisPoolId)
                         activeAnalysisPoolId = 0L
                     }
-                    searchToken++
-                    stockfishEngine.stop()
-                    isEngineThinking = false
+                    cancelForegroundSearch()
 
                     val existing = completedAnalysisResult
                     if (matchesAnalysisRequest(existing, request) && existing != null) {
@@ -314,6 +329,7 @@ class MainActivity : ComponentActivity() {
 
                     pendingAnalysisRequest = request
                     completedAnalysisResult = null
+                    analysisError = null
                     isRunningGameAnalysis = true
                     analysisProgressDone = 0
                     analysisProgressTotal = (request.uciMoves.size + 1).coerceAtLeast(1)
@@ -332,9 +348,6 @@ class MainActivity : ComponentActivity() {
                             val startFen = fens.firstOrNull() ?: Constants.startStandardFENPosition
                             val uciMoves = withContext(Dispatchers.Default) {
                                 moves.map { NearbyProtocol.toUci(it) }
-                            }
-                            val bookPlyLimit = withContext(Dispatchers.Default) {
-                                OpeningBook.computeBookPlyLimit(startFen, fens)
                             }
                             analysisProgressTotal = fens.size.coerceAtLeast(1)
 
@@ -373,110 +386,102 @@ class MainActivity : ComponentActivity() {
 
                             if (nonTerminalCount > 0) {
                                 stockfishEngine.start()
-                                // Chunked Overlapping Reverse-Order Parallelism:
-                                // Each Threads=1 worker owns a contiguous backward chunk with its own
-                                // warm 32 MB TT (cleared once at pool open) + a 1-ply boundary primer
-                                // so P_{i+1} is ALWAYS warm in TT when searching P_i -> ~4x faster,
-                                // full effective Depth 18-20, and 100% bit-exact deterministic.
-                                val poolHashMB = 32
+                                // Device-Independent Chunked Overlapping Reverse-Order Parallelism:
+                                // Always partition into the same logical chunks (up to 4, independent of
+                                // device worker count), clear the 64 MB TT at the start of every chunk,
+                                // prime each seam with P_{range.last + 1}, and evaluate every non-terminal
+                                // ply (including opening book) at uniform Depth 20 / 2,000,000 nodes.
+                                // This eliminates both cross-device chunk drift and the opening-book
+                                // depth cliff while staying bit-exact across 1-, 2-, and 4-worker phones.
+                                val poolHashMB = 64
+                                val analysisDepth = 20
+                                val analysisNodes = 2_000_000L
                                 val (poolId, rawWorkerCount) = stockfishEngine.openAnalysisPool(hashMB = poolHashMB)
                                 activeAnalysisPoolId = poolId
-                                val maxChunks = rawWorkerCount.coerceAtLeast(1)
-                                    .coerceAtMost((nonTerminalCount / 6).coerceAtLeast(1))
 
-                                // Deterministically partition 0..fens.lastIndex into maxChunks
-                                // weight-balanced contiguous chunks (book plies weight=1, deep plies weight=5)
-                                val weights = IntArray(fens.size) { idx ->
-                                    when {
-                                        isTerminal[idx] -> 0
-                                        idx < bookPlyLimit -> 1
-                                        else -> 5
-                                    }
-                                }
-                                val totalWeight = weights.sum().coerceAtLeast(1)
-                                val chunks = ArrayList<IntRange>(maxChunks)
-                                var chunkStart = 0
-                                var cumulativeWeight = 0
-                                for (c in 0 until maxChunks) {
-                                    if (chunkStart > fens.lastIndex) break
-                                    if (c == maxChunks - 1) {
-                                        chunks.add(chunkStart..fens.lastIndex)
-                                        break
-                                    }
-                                    val targetCum = (totalWeight.toLong() * (c + 1) / maxChunks).toInt()
-                                    var end = chunkStart
-                                    while (end < fens.lastIndex) {
-                                        cumulativeWeight += weights[end]
-                                        if (cumulativeWeight >= targetCum) break
-                                        end++
-                                    }
-                                    chunks.add(chunkStart..end)
-                                    chunkStart = end + 1
-                                }
+                                val chunks = GameAnalyzer.partitionAnalysisChunks(
+                                    isTerminal = isTerminal,
+                                    maxLogicalChunks = 4
+                                )
+                                val activeWorkers = rawWorkerCount.coerceIn(1, chunks.size.coerceAtLeast(1))
+                                val nextChunkClaim = AtomicInteger(0)
 
                                 try {
                                     coroutineScope {
-                                        for (chunkIndex in chunks.indices) {
-                                            val range = chunks[chunkIndex]
-                                            // Assign highest-ply chunk to worker 0 so single-chunk uses primary engine
-                                            val workerIdx = chunks.lastIndex - chunkIndex
+                                        for (workerIdx in 0 until activeWorkers) {
                                             launch(Dispatchers.IO) {
-                                                // 1-ply overlap primer at upper boundary to warm this worker's TT
-                                                // with P_{chunkEnd + 1} before stepping backward through its chunk
-                                                val primerIdx = range.last + 1
-                                                if (primerIdx <= fens.lastIndex && !isTerminal[primerIdx]) {
-                                                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                                                    val isPrimerEarlyBook = primerIdx < bookPlyLimit
-                                                    stockfishEngine.evaluatePositionOnWorker(
-                                                        poolId = poolId,
-                                                        workerIndex = workerIdx,
-                                                        fen = fens[primerIdx],
-                                                        startFen = startFen,
-                                                        uciMovesUpToPosition = uciMoves.take(primerIdx),
-                                                        maxDepth = if (isPrimerEarlyBook) 12 else 18,
-                                                        maxNodes = if (isPrimerEarlyBook) 100_000L else 750_000L,
-                                                        hashMB = poolHashMB,
-                                                        clearHashBefore = false
-                                                    )
-                                                }
+                                                while (true) {
+                                                    val claim = nextChunkClaim.getAndIncrement()
+                                                    if (claim >= chunks.size) break
+                                                    // Highest-ply chunks first so single-chunk runs on worker 0
+                                                    val chunkIndex = chunks.lastIndex - claim
+                                                    val range = chunks[chunkIndex]
+                                                    // Reset this worker's 64 MB TT at the start of every chunk so
+                                                    // 1-, 2-, and 4-worker devices observe identical TT state.
+                                                    var needsFreshHash = true
 
-                                                for (idx in range.last downTo range.first) {
-                                                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                                                    if (isTerminal[idx]) continue
-                                                    val isEarlyBookPly = idx < bookPlyLimit
-                                                    val plyDepth = if (isEarlyBookPly) 12 else 18
-                                                    val plyNodes = if (isEarlyBookPly) 100_000L else 750_000L
-                                                    val ucisForPly = uciMoves.take(idx)
-                                                    val computed = stockfishEngine.evaluatePositionOnWorker(
-                                                        poolId = poolId,
-                                                        workerIndex = workerIdx,
-                                                        fen = fens[idx],
-                                                        startFen = startFen,
-                                                        uciMovesUpToPosition = ucisForPly,
-                                                        maxDepth = plyDepth,
-                                                        maxNodes = plyNodes,
-                                                        hashMB = poolHashMB,
-                                                        clearHashBefore = false
-                                                    ) ?: run {
+                                                    // 1-ply overlap primer at upper boundary to warm this chunk's TT
+                                                    // with P_{range.last + 1} before stepping backward through it.
+                                                    val primerIdx = range.last + 1
+                                                    if (primerIdx <= fens.lastIndex && !isTerminal[primerIdx]) {
                                                         kotlinx.coroutines.currentCoroutineContext().ensureActive()
                                                         stockfishEngine.evaluatePositionOnWorker(
                                                             poolId = poolId,
-                                                            workerIndex = 0,
+                                                            workerIndex = workerIdx,
+                                                            fen = fens[primerIdx],
+                                                            startFen = startFen,
+                                                            uciMovesUpToPosition = uciMoves.take(primerIdx),
+                                                            maxDepth = analysisDepth,
+                                                            maxNodes = analysisNodes,
+                                                            hashMB = poolHashMB,
+                                                            clearHashBefore = needsFreshHash
+                                                        )
+                                                        needsFreshHash = false
+                                                    }
+
+                                                    for (idx in range.last downTo range.first) {
+                                                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                                                        if (isTerminal[idx]) continue
+                                                        val ucisForPly = uciMoves.take(idx)
+                                                        val computed = stockfishEngine.evaluatePositionOnWorker(
+                                                            poolId = poolId,
+                                                            workerIndex = workerIdx,
                                                             fen = fens[idx],
                                                             startFen = startFen,
                                                             uciMovesUpToPosition = ucisForPly,
-                                                            maxDepth = plyDepth,
-                                                            maxNodes = plyNodes,
+                                                            maxDepth = analysisDepth,
+                                                            maxNodes = analysisNodes,
                                                             hashMB = poolHashMB,
-                                                            clearHashBefore = false
-                                                        )
-                                                    }
-                                                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                                                    evalArray[idx] = computed ?: EngineEvaluation(whiteCentipawns = 0)
-                                                    val doneNow = completedCounter.incrementAndGet()
-                                                    withContext(Dispatchers.Main) {
-                                                        if (doneNow > analysisProgressDone) {
-                                                            analysisProgressDone = doneNow
+                                                            clearHashBefore = needsFreshHash
+                                                        ) ?: run {
+                                                            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                                                            if (workerIdx != 0) {
+                                                                stockfishEngine.evaluatePositionOnWorker(
+                                                                    poolId = poolId,
+                                                                    workerIndex = 0,
+                                                                    fen = fens[idx],
+                                                                    startFen = startFen,
+                                                                    uciMovesUpToPosition = ucisForPly,
+                                                                    maxDepth = analysisDepth,
+                                                                    maxNodes = analysisNodes,
+                                                                    hashMB = poolHashMB,
+                                                                    clearHashBefore = true
+                                                                )
+                                                            } else {
+                                                                null
+                                                            }
+                                                        }
+                                                        needsFreshHash = false
+                                                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                                                        if (computed == null) {
+                                                            throw IllegalStateException("Engine evaluation interrupted on move ${idx + 1}. Please retry.")
+                                                        }
+                                                        evalArray[idx] = computed
+                                                        val doneNow = completedCounter.incrementAndGet()
+                                                        withContext(Dispatchers.Main) {
+                                                            if (doneNow > analysisProgressDone) {
+                                                                analysisProgressDone = doneNow
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -493,7 +498,9 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
 
-                            val evalByPly = evalArray.map { it ?: EngineEvaluation(whiteCentipawns = 0) }
+                            val evalByPly = evalArray.mapIndexed { idx, evaluation ->
+                                evaluation ?: throw IllegalStateException("Missing engine evaluation at ply $idx. Please retry.")
+                            }
 
                             val result = withContext(Dispatchers.Default) {
                                 GameAnalyzer.computeResult(
@@ -518,6 +525,11 @@ class MainActivity : ComponentActivity() {
                                 stockfishEngine.stopAnalysisPool(activeAnalysisPoolId)
                             }
                             throw e
+                        } catch (e: Exception) {
+                            if (activeAnalysisPoolId != 0L) {
+                                stockfishEngine.stopAnalysisPool(activeAnalysisPoolId)
+                            }
+                            analysisError = e.message ?: "Game analysis could not be completed. Please try again."
                         } finally {
                             if (analysisJob == kotlinx.coroutines.currentCoroutineContext()[Job]) {
                                 isRunningGameAnalysis = false
@@ -691,10 +703,13 @@ class MainActivity : ComponentActivity() {
                     }
                     val currentBoard = gameViewModel.board.value.clone()
                     if (currentBoard.sideToMove != gameViewModel.playerSide.value) {
+                        activeHintJob?.cancel()
+                        activeHintJob = null
+                        activeForegroundEngineRequests.incrementAndGet()
+                        val tokenAtLaunch = ++searchToken
                         stockfishEngine.stop()
                         isEngineThinking = true
-                        val tokenAtLaunch = searchToken
-                        scope.launch {
+                        val engineMoveJob = scope.launch {
                             var shouldChainNextEngineMove = false
                             try {
                                 val started = stockfishEngine.start()
@@ -750,6 +765,7 @@ class MainActivity : ComponentActivity() {
                                 triggerEngineMoveIfNeeded()
                             }
                         }
+                        engineMoveJob.invokeOnCompletion { activeForegroundEngineRequests.decrementAndGet() }
                     }
                 }
 
@@ -1150,17 +1166,13 @@ class MainActivity : ComponentActivity() {
                                 SavedGamesScreen(
                                     savedGames = savedGames,
                                     onViewGame = { savedGame ->
-                                        searchToken++
-                                        stockfishEngine.stop()
-                                        isEngineThinking = false
+                                        cancelForegroundSearch()
                                         gameViewModel.loadSavedGame(savedGame, replayOnly = true)
                                         hydrateSavedGameAnalysis(savedGame)
                                         navController.navigate("game")
                                     },
                                     onResumeGame = { savedGame ->
-                                        searchToken++
-                                        stockfishEngine.stop()
-                                        isEngineThinking = false
+                                        cancelForegroundSearch()
                                         clearSessionAnalysis()
                                         gameViewModel.loadSavedGame(savedGame, replayOnly = false)
                                         playGameStartSound()
@@ -1170,9 +1182,7 @@ class MainActivity : ComponentActivity() {
                                         }
                                     },
                                     onImportPgnGame = { importedGame ->
-                                        searchToken++
-                                        stockfishEngine.stop()
-                                        isEngineThinking = false
+                                        cancelForegroundSearch()
                                         clearSessionAnalysis()
                                         savedGamesRepository.saveGame(importedGame)
                                         gameViewModel.loadSavedGame(importedGame, replayOnly = true)
@@ -1309,10 +1319,8 @@ class MainActivity : ComponentActivity() {
                                 val isAnalysisActive = isReplayMode || isPlayPositionSession
 
                                 LaunchedEffect(isGameOverState) {
-                                    if (isGameOverState && isEngineThinking) {
-                                        searchToken++
-                                        stockfishEngine.stop()
-                                        isEngineThinking = false
+                                    if (isGameOverState && (isEngineThinking || activeHintJob?.isActive == true)) {
+                                        cancelForegroundSearch()
                                     }
                                 }
                                 val displayedBoardFen by gameViewModel.displayedBoardFen.collectAsState()
@@ -1331,16 +1339,20 @@ class MainActivity : ComponentActivity() {
                                 val currentUciMoves = remember(moveHistory) {
                                     moveHistory.map { NearbyProtocol.toUci(it) }
                                 }
-                                val hasCompletedAnalysis = completedAnalysisResult != null &&
-                                    completedAnalysisResult!!.request.initialFen == currentInitialFen &&
-                                    completedAnalysisResult!!.request.uciMoves == currentUciMoves
+                                val activeCompletedAnalysis = completedAnalysisResult?.takeIf {
+                                    it.request.initialFen == currentInitialFen &&
+                                        it.request.uciMoves == currentUciMoves
+                                }
+                                val hasCompletedAnalysis = activeCompletedAnalysis != null
 
                                 val replayEvaluation = if (isAnalysisActive) {
-                                    sharedEvalCache[displayedBoardFen] ?: if (isPlayPositionSession && currentViewIndex > 0) {
-                                        sharedEvalCache[currentFens.getOrNull(currentViewIndex - 1)]
-                                    } else {
-                                        null
-                                    }
+                                    activeCompletedAnalysis?.evalByPly?.getOrNull(currentViewIndex)
+                                        ?: sharedEvalCache[displayedBoardFen]
+                                        ?: if (isPlayPositionSession && currentViewIndex > 0) {
+                                            sharedEvalCache[currentFens.getOrNull(currentViewIndex - 1)]
+                                        } else {
+                                            null
+                                        }
                                 } else {
                                     null
                                 }
@@ -1363,6 +1375,24 @@ class MainActivity : ComponentActivity() {
                                     }
 
                                     val initialFen = fens.firstOrNull()
+                                    val matchingCompleted = completedAnalysisResult?.takeIf {
+                                        it.request.initialFen == (initialFen ?: Constants.startStandardFENPosition) &&
+                                            it.fensByPly.size == fens.size &&
+                                            it.request.uciMoves == movesSnapshot.map { m -> NearbyProtocol.toUci(m) }
+                                    }
+                                    if (matchingCompleted != null) {
+                                        val completedForced = withContext(Dispatchers.Default) {
+                                            MoveClassifier.findForcedPlies(fens, movesSnapshot.size)
+                                        }
+                                        // Use the exact per-ply classifications & evaluations from Game Analysis
+                                        // as the single source of truth (no FEN-collision or depth drift).
+                                        sharedEvalCache = sharedEvalCache + matchingCompleted.toEvalCache()
+                                        moveClassifications = matchingCompleted.classificationsByPly
+                                        forcedPlies = completedForced
+                                        isEvaluatingReplay = false
+                                        return@LaunchedEffect
+                                    }
+
                                     val localCache = sharedEvalCache.toMutableMap()
                                     val localClassifications = mutableMapOf<Int, MoveClassification>()
                                     val localForcedPlies = mutableSetOf<Int>()
@@ -1483,9 +1513,9 @@ class MainActivity : ComponentActivity() {
                                                 fen = fen,
                                                 startFen = initialFen ?: Constants.startStandardFENPosition,
                                                 uciMovesUpToPosition = uciMoves.take(nextIdx),
-                                                maxDepth = 14,
-                                                maxNodes = 150_000L,
-                                                hashMB = 16,
+                                                maxDepth = 16,
+                                                maxNodes = 350_000L,
+                                                hashMB = 32,
                                                 clearHashBefore = true
                                             )
                                             if (eval != null) {
@@ -1503,7 +1533,8 @@ class MainActivity : ComponentActivity() {
                                             }
                                         }
                                     } catch (e: kotlinx.coroutines.CancellationException) {
-                                        if (!latestEngineThinking &&
+                                        if (activeForegroundEngineRequests.get() == 0 &&
+                                            !latestEngineThinking &&
                                             !latestRunningGameAnalysis &&
                                             (gameViewModel.isReplayMode.value || gameViewModel.isPlayPositionSession.value)
                                         ) {
@@ -1528,15 +1559,13 @@ class MainActivity : ComponentActivity() {
                                     boardStyle = boardStyle,
                                     onBackToMenu = {
                                         val wasPlayPosition = gameViewModel.isPlayPositionSession.value
-                                        searchToken++
-                                        stockfishEngine.stop()
+                                        cancelForegroundSearch()
                                         gameViewModel.timerManager.stop()
                                         when (gameViewModel.gameMode.value) {
                                             GameMode.NEARBY_TWO_PLAYER -> nearbyConnectionManager.disconnect(notifyPeer = true)
                                             GameMode.ONLINE_TWO_PLAYER -> onlineConnectionManager.disconnect(notifyPeer = true)
                                             else -> Unit
                                         }
-                                        isEngineThinking = false
                                         if (wasPlayPosition && gameViewModel.returnToReplayViewer()) {
                                             // Returned seamlessly to the Analysis Viewer for this game
                                         } else {
@@ -1557,9 +1586,7 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onResumeFromReplay = {
                                         playMoveFeedback()
-                                        searchToken++
-                                        stockfishEngine.stop()
-                                        isEngineThinking = false
+                                        cancelForegroundSearch()
                                         if (gameViewModel.resumeFromReplay()) {
                                             playGameStartSound()
                                             if (gameViewModel.gameMode.value == GameMode.ONE_PLAYER) {
@@ -1569,9 +1596,7 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onPlayPositionFromReplay = { selectedMode, selectedColor, selectedElo ->
                                         playMoveFeedback()
-                                        searchToken++
-                                        stockfishEngine.stop()
-                                        isEngineThinking = false
+                                        cancelForegroundSearch()
                                         if (gameViewModel.playFromCurrentReplayPosition(
                                                 mode = selectedMode,
                                                 playerColor = selectedColor,
@@ -1586,40 +1611,65 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onShowReplayBestMove = {
                                         playMoveFeedback()
-                                        val currentBoard = gameViewModel.displayedBoard.value
-                                        val fen = currentBoard.fen
-                                        val cachedBestUci = sharedEvalCache[fen]?.bestMoveUci
-                                        if (cachedBestUci != null) {
-                                            val move = NearbyProtocol.parseUciMove(cachedBestUci, currentBoard.sideToMove)
-                                            if (move != null) {
-                                                gameViewModel.setHintMove(move)
-                                            }
-                                        } else {
-                                            scope.launch {
+                                        val viewIdx = gameViewModel.currentViewIndex.value
+                                        val currentBoard = gameViewModel.displayedBoard.value.clone()
+                                        if (!currentBoard.isMated && !currentBoard.isStaleMate && !currentBoard.isDraw) {
+                                            val fen = currentBoard.fen
+                                            val allFens = gameViewModel.getAllFens()
+                                            val startFenForViewer = allFens.firstOrNull() ?: Constants.startStandardFENPosition
+                                            val ucisForViewer = gameViewModel.moveHistory.value.map { NearbyProtocol.toUci(it) }
+                                            val cachedMove = MoveClassifier.resolveLegalBestMove(
+                                                board = currentBoard,
+                                                uci = activeCompletedAnalysis?.evalByPly?.getOrNull(viewIdx)?.bestMoveUci
+                                            ) ?: MoveClassifier.resolveLegalBestMove(
+                                                board = currentBoard,
+                                                uci = sharedEvalCache[fen]?.bestMoveUci
+                                            )
+                                            if (cachedMove != null) {
+                                                gameViewModel.setHintMove(cachedMove)
+                                            } else {
+                                                activeHintJob?.cancel()
+                                                activeForegroundEngineRequests.incrementAndGet()
+                                                val tokenAtLaunch = ++searchToken
+                                                stockfishEngine.stop()
                                                 isEngineThinking = true
-                                                try {
-                                                    val eval = stockfishEngine.evaluatePosition(
-                                                        fen = fen,
-                                                        startFen = currentInitialFen,
-                                                        uciMovesUpToPosition = currentUciMoves.take(currentViewIndex),
-                                                        maxDepth = 16,
-                                                        maxNodes = 300_000L,
-                                                        hashMB = 16,
-                                                        clearHashBefore = true
-                                                    )
-                                                    if (eval != null) {
-                                                        sharedEvalCache = sharedEvalCache + (fen to eval)
-                                                        val bestUci = eval.bestMoveUci
-                                                        if (bestUci != null && gameViewModel.displayedBoard.value.fen == fen) {
-                                                            val move = NearbyProtocol.parseUciMove(bestUci, currentBoard.sideToMove)
-                                                            if (move != null) {
-                                                                gameViewModel.setHintMove(move)
+                                                val bestMoveJob = scope.launch {
+                                                    try {
+                                                        val started = stockfishEngine.start()
+                                                        if (started) {
+                                                            // Use the exact same deterministic MultiPV=2 config as the Game Viewer
+                                                            // badge loop so the Best Move arrow and move badges always agree.
+                                                            val eval = stockfishEngine.evaluatePosition(
+                                                                fen = fen,
+                                                                startFen = startFenForViewer,
+                                                                uciMovesUpToPosition = ucisForViewer.take(viewIdx),
+                                                                maxDepth = 16,
+                                                                maxNodes = 350_000L,
+                                                                hashMB = 32,
+                                                                clearHashBefore = true
+                                                            )
+                                                            if (eval != null && tokenAtLaunch == searchToken) {
+                                                                sharedEvalCache = sharedEvalCache + (fen to eval)
+                                                                val legalMove = MoveClassifier.resolveLegalBestMove(
+                                                                    board = currentBoard,
+                                                                    uci = eval.bestMoveUci
+                                                                )
+                                                                if (legalMove != null &&
+                                                                    gameViewModel.displayedBoard.value.fen == fen &&
+                                                                    gameViewModel.currentViewIndex.value == viewIdx
+                                                                ) {
+                                                                    gameViewModel.setHintMove(legalMove)
+                                                                }
                                                             }
                                                         }
+                                                    } finally {
+                                                        if (tokenAtLaunch == searchToken) {
+                                                            isEngineThinking = false
+                                                        }
                                                     }
-                                                } finally {
-                                                    isEngineThinking = false
                                                 }
+                                                bestMoveJob.invokeOnCompletion { activeForegroundEngineRequests.decrementAndGet() }
+                                                activeHintJob = bestMoveJob
                                             }
                                         }
                                     },
@@ -1645,6 +1695,9 @@ class MainActivity : ComponentActivity() {
                                         }
                                     },
                                     onMoveMade = {
+                                        if (activeHintJob?.isActive == true) {
+                                            cancelForegroundSearch()
+                                        }
                                         playBoardMoveHaptic()
                                         if (gameViewModel.gameMode.value.isRemoteMultiplayer) {
                                             val history = gameViewModel.moveHistory.value
@@ -1669,6 +1722,9 @@ class MainActivity : ComponentActivity() {
                                     onMoveNavigated = { targetIndex, previousIndex ->
                                         playMoveFeedback()
                                         if (targetIndex != previousIndex) {
+                                            if (activeHintJob?.isActive == true) {
+                                                cancelForegroundSearch()
+                                            }
                                             val sound = if (targetIndex == 0 || targetIndex == previousIndex - 1) {
                                                 ChessSound.MOVE
                                             } else {
@@ -1690,21 +1746,17 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onUndoMove = {
                                         playMoveFeedback()
-                                        if (isEngineThinking) {
-                                            searchToken++
-                                            stockfishEngine.stop()
-                                            isEngineThinking = false
+                                        if (isEngineThinking || activeHintJob?.isActive == true) {
+                                            cancelForegroundSearch()
                                         }
                                         gameViewModel.undoMove()
                                     },
                                     onResignConfirmed = {
                                         playMoveFeedback()
                                         if (gameViewModel.isPlayPositionSession.value) {
-                                            searchToken++
-                                            stockfishEngine.stop()
+                                            cancelForegroundSearch()
                                             gameViewModel.timerManager.stop()
                                             gameViewModel.clearPreMove()
-                                            isEngineThinking = false
                                             if (!gameViewModel.returnToReplayViewer()) {
                                                 navController.popBackStack()
                                             }
@@ -1714,9 +1766,7 @@ class MainActivity : ComponentActivity() {
                                                 gameViewModel.resignNearbyGame()
                                             }
                                             GameMode.ONE_PLAYER, GameMode.TWO_PLAYER -> {
-                                                searchToken++
-                                                stockfishEngine.stop()
-                                                isEngineThinking = false
+                                                cancelForegroundSearch()
                                                 gameViewModel.resignPassAndPlayGame()
                                             }
                                         }
@@ -1730,9 +1780,7 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onNewGame = {
                                         playMoveFeedback()
-                                        searchToken++
-                                        stockfishEngine.stop()
-                                        isEngineThinking = false
+                                        cancelForegroundSearch()
                                         clearSessionAnalysis()
                                         gameViewModel.resetGame()
                                         playGameStartSound()
@@ -1740,9 +1788,7 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onSwapSidesAndMove = {
                                         playMoveFeedback()
-                                        searchToken++
-                                        stockfishEngine.stop()
-                                        isEngineThinking = false
+                                        cancelForegroundSearch()
                                         if (gameViewModel.swapSidesWithEngine() != null) {
                                             triggerEngineMoveIfNeeded()
                                         }
@@ -1832,32 +1878,110 @@ class MainActivity : ComponentActivity() {
                                         gameViewModel.dismissIncomingRematch()
                                     },
                                     onHintRequested = {
-                                        if (gameViewModel.currentViewIndex.value == gameViewModel.moveHistory.value.size) {
+                                        val viewIdx = gameViewModel.currentViewIndex.value
+                                        val moveHistorySnapshot = gameViewModel.moveHistory.value
+                                        val isViewingLatest = viewIdx == moveHistorySnapshot.size
+                                        val currentBoard = gameViewModel.displayedBoard.value.clone()
+                                        val remoteHintAllowed = !gameViewModel.gameMode.value.isRemoteMultiplayer ||
+                                            (!gameViewModel.peerDisconnected.value &&
+                                                (!isViewingLatest || gameViewModel.board.value.sideToMove == gameViewModel.playerSide.value))
+                                        if (!gameViewModel.isGameOver.value &&
+                                            remoteHintAllowed &&
+                                            !currentBoard.isMated &&
+                                            !currentBoard.isStaleMate &&
+                                            !currentBoard.isDraw
+                                        ) {
                                             playMoveFeedback()
-                                            val hintFen = gameViewModel.board.value.fen
-                                            val hintSide = gameViewModel.board.value.sideToMove
-                                            stockfishEngine.stop()
-                                            isEngineThinking = true
-                                            scope.launch {
-                                                val started = stockfishEngine.start()
-                                                if (started) {
-                                                    val bestMoveStr = stockfishEngine.getBestMove(
-                                                        fen = hintFen,
-                                                        elo = 3650,
-                                                        isUnlimited = true,
-                                                        maxThinkTimeMs = 1000L
-                                                    )
-                                                    if (bestMoveStr != null &&
-                                                        gameViewModel.board.value.fen == hintFen &&
-                                                        gameViewModel.currentViewIndex.value == gameViewModel.moveHistory.value.size
-                                                    ) {
-                                                        val move = NearbyProtocol.parseUciMove(bestMoveStr, hintSide)
-                                                        if (move != null) {
-                                                            gameViewModel.setHintMove(move)
+                                            val hintFen = currentBoard.fen
+                                            val allFens = gameViewModel.getAllFens()
+                                            val startFenForHint = allFens.firstOrNull() ?: Constants.startStandardFENPosition
+                                            val ucisUpToView = moveHistorySnapshot.take(viewIdx).map { NearbyProtocol.toUci(it) }
+                                            val historyKey = "$startFenForHint|${ucisUpToView.joinToString(" ")}"
+                                            val isPlayPosition = gameViewModel.isPlayPositionSession.value
+
+                                            val cachedMove = if (isPlayPosition) {
+                                                MoveClassifier.resolveLegalBestMove(
+                                                    board = currentBoard,
+                                                    uci = activeCompletedAnalysis?.evalByPly?.getOrNull(viewIdx)?.bestMoveUci
+                                                ) ?: MoveClassifier.resolveLegalBestMove(
+                                                    board = currentBoard,
+                                                    uci = sharedEvalCache[hintFen]?.bestMoveUci
+                                                ) ?: MoveClassifier.resolveLegalBestMove(
+                                                    board = currentBoard,
+                                                    uci = liveHintCache[historyKey]
+                                                )
+                                            } else {
+                                                MoveClassifier.resolveLegalBestMove(
+                                                    board = currentBoard,
+                                                    uci = liveHintCache[historyKey]
+                                                )
+                                            }
+
+                                            if (cachedMove != null) {
+                                                gameViewModel.setHintMove(cachedMove)
+                                            } else {
+                                                activeHintJob?.cancel()
+                                                activeForegroundEngineRequests.incrementAndGet()
+                                                val tokenAtLaunch = ++searchToken
+                                                stockfishEngine.stop()
+                                                isEngineThinking = true
+                                                val hintJob = scope.launch {
+                                                    try {
+                                                        val started = stockfishEngine.start()
+                                                        if (started) {
+                                                            val resolvedBestUci = if (isPlayPosition) {
+                                                                // In Play Position mode (live move badges), share the exact
+                                                                // deterministic MultiPV=2 viewer config and cache so playing
+                                                                // the Hint always agrees with the resulting move badge.
+                                                                val eval = stockfishEngine.evaluatePosition(
+                                                                    fen = hintFen,
+                                                                    startFen = startFenForHint,
+                                                                    uciMovesUpToPosition = ucisUpToView,
+                                                                    maxDepth = 16,
+                                                                    maxNodes = 350_000L,
+                                                                    hashMB = 32,
+                                                                    clearHashBefore = true
+                                                                )
+                                                                if (eval != null && tokenAtLaunch == searchToken) {
+                                                                    sharedEvalCache = sharedEvalCache + (hintFen to eval)
+                                                                    eval.bestMoveUci
+                                                                } else {
+                                                                    null
+                                                                }
+                                                            } else {
+                                                                // In live gameplay, run multi-core MultiPV=1 Depth 20 / 3M nodes
+                                                                // on the primary engine's existing hash table (~0.2-0.4s, zero
+                                                                // thread/hash thrashing against 1P Engine moves).
+                                                                stockfishEngine.getLiveHint(
+                                                                    startFen = startFenForHint,
+                                                                    uciMovesUpToPosition = ucisUpToView,
+                                                                    maxDepth = 20,
+                                                                    maxNodes = 3_000_000L
+                                                                )
+                                                            }
+                                                            if (resolvedBestUci != null && tokenAtLaunch == searchToken) {
+                                                                val legalMove = MoveClassifier.resolveLegalBestMove(
+                                                                    board = currentBoard,
+                                                                    uci = resolvedBestUci
+                                                                )
+                                                                if (legalMove != null) {
+                                                                    liveHintCache = liveHintCache + (historyKey to resolvedBestUci)
+                                                                    if (gameViewModel.displayedBoard.value.fen == hintFen &&
+                                                                        gameViewModel.currentViewIndex.value == viewIdx
+                                                                    ) {
+                                                                        gameViewModel.setHintMove(legalMove)
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    } finally {
+                                                        if (tokenAtLaunch == searchToken) {
+                                                            isEngineThinking = false
                                                         }
                                                     }
                                                 }
-                                                isEngineThinking = false
+                                                hintJob.invokeOnCompletion { activeForegroundEngineRequests.decrementAndGet() }
+                                                activeHintJob = hintJob
                                             }
                                         }
                                     }
@@ -1874,7 +1998,12 @@ class MainActivity : ComponentActivity() {
                                     isAnalyzing = isRunningGameAnalysis,
                                     analyzedPositions = analysisProgressDone,
                                     totalPositions = analysisProgressTotal,
+                                    errorMessage = analysisError,
                                     canDeleteSavedAnalysis = canDeleteSavedAnalysis,
+                                    onRetryAnalysis = {
+                                        val req = pendingAnalysisRequest ?: return@GameAnalysisScreen
+                                        startGameAnalysis(req)
+                                    },
                                     onDeleteAnalysis = {
                                         playMoveFeedback()
                                         val existing = completedAnalysisResult ?: return@GameAnalysisScreen

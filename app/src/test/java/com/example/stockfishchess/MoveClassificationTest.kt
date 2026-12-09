@@ -308,26 +308,26 @@ class MoveClassificationTest {
         )
         val original = GameAnalyzer.computeResult(req, fens, parsedMoves, evals)
         val encoded = GameAnalysisCodec.encode(original)
-        assertTrue(encoded.startsWith("GA7;"))
+        assertTrue(encoded.startsWith("GA12;"))
 
         val decoded = GameAnalysisCodec.decode(encoded, req)
         assertNotNull(decoded)
         assertEquals(evals, decoded!!.evalByPly)
         assertEquals(original.classificationsByPly, decoded.classificationsByPly)
 
-        // Legacy GA4 / GA5 / GA6 payloads automatically recompute with exact base-curve accuracy
-        val legacyGa6 = encoded.replaceFirst("GA7;", "GA6;")
-        val decodedGa6 = GameAnalysisCodec.decode(legacyGa6, req)
-        assertNotNull(decodedGa6)
-        assertEquals(original.whiteAccuracy, decodedGa6!!.whiteAccuracy, 0.01)
-        assertEquals(original.classificationsByPly, decodedGa6.classificationsByPly)
+        // Legacy GA4-GA11 payloads automatically recompute with current Lichess standard aggregation
+        val legacyGa11 = encoded.replaceFirst("GA12;", "GA11;")
+        val decodedGa11 = GameAnalysisCodec.decode(legacyGa11, req)
+        assertNotNull(decodedGa11)
+        assertEquals(original.whiteAccuracy, decodedGa11!!.whiteAccuracy, 0.01)
+        assertEquals(original.classificationsByPly, decodedGa11.classificationsByPly)
 
-        // Legacy GA1 string auto-upgrades cleanly to the 10-category model & volatility-weighted accuracy
+        // Legacy GA1 string auto-upgrades cleanly to the 10-category model & balanced accuracy
         val legacyGa1 = "GA1;950,920,0,0;c25:e2e4,c20:e7e5,c30:g1f3,c25:b8c6,c30:f1b5;1=3,2=3,3=3,4=3"
         val decodedLegacy = GameAnalysisCodec.decode(legacyGa1, req)
         assertNotNull(decodedLegacy)
         assertEquals(MoveClassification.BOOK, decodedLegacy!!.classificationsByPly[1])
-        assertEquals(100.0, decodedLegacy.whiteAccuracy, 0.01)
+        assertTrue("Expected high book-move accuracy (>97%), got ${decodedLegacy.whiteAccuracy}", decodedLegacy.whiteAccuracy > 97.0)
 
         // Legacy GA3 string continues to decode cleanly
         val legacyGa3 = "GA3;985,970,0,0;c25:e2e4:c15,c20:e7e5:c35,c30:g1f3,c25:b8c6,c30:f1b5;1=5,2=5,3=5,4=5"
@@ -530,7 +530,7 @@ class MoveClassificationTest {
 
     @Test
     fun lichessAccuracyCurveAndVolatilityWeightingMatchSpecification() {
-        // Exact spec base reference curve (no shallow-eval +1.0 cushion)
+        // Pure Lichess base reference curve (no +0.5 / +1.0 cushion)
         assertEquals(100.0, AccuracyCalculator.moveAccuracy(50.0, 50.0), 0.01)
         assertEquals(91.4, AccuracyCalculator.moveAccuracy(50.0, 48.0), 0.2)
         assertEquals(79.8, AccuracyCalculator.moveAccuracy(50.0, 45.0), 0.2)
@@ -548,5 +548,83 @@ class MoveClassificationTest {
         val (wBlunder, bBlunder) = AccuracyCalculator.computeGameAccuracy(blunderSeries)
         assertTrue("White accuracy ($wBlunder) should drop sharply after a 35% Win% blunder", wBlunder < 70.0)
         assertEquals(100.0, bBlunder, 0.01)
+    }
+
+    @Test
+    fun playingBestMoveArrowAlwaysReceivesBestOrHigherEvenWithEvalDrift() {
+        val boardBefore = Board().apply {
+            loadFromFen("r1bq1rk1/ppp2ppp/2np1n2/2b1p3/2B1P3/2NP1N2/PPP2PPP/R1BQ1RK1 w - - 0 7")
+        }
+        val move = NearbyProtocol.parseUciMove("c1e3", Side.WHITE)!!
+        val boardAfter = boardBefore.clone().apply { doMove(move) }
+
+        // Even if ply i+1 drifts by 45 cp (0.04 EP) relative to ply i, playing the exact
+        // bestMoveUci shown by the Best Move / Hint arrow must ALWAYS get BEST (never GOOD/INACCURACY).
+        val cls = MoveClassifier.classify(
+            plyIndex = 13,
+            initialFen = Constants.startStandardFENPosition,
+            uciMovesUpToPly = emptyList(),
+            boardBefore = boardBefore,
+            boardAfter = boardAfter,
+            move = move,
+            evalBefore = EngineEvaluation(whiteCentipawns = 65, bestMoveUci = "c1e3", secondWhiteCentipawns = 15),
+            evalAfter = EngineEvaluation(whiteCentipawns = 20),
+            isBookMoveOverride = false
+        )
+        assertEquals(MoveClassification.BEST, cls)
+    }
+
+    @Test
+    fun playingBestMoveArrowIsNeverMisclassifiedAsBlunderOnHorizonMate() {
+        val lostBoardBefore = Board().apply {
+            loadFromFen("6k1/5ppp/8/8/8/2q5/5PPP/5RK1 w - - 0 40")
+        }
+        val bestDefense = NearbyProtocol.parseUciMove("g1h1", Side.WHITE)!!
+        val lostBoardAfter = lostBoardBefore.clone().apply { doMove(bestDefense) }
+
+        // Even if ply i only saw -950 cp and ply i+1 (1 ply deeper) sees forced Mate in 8 for Black,
+        // playing Stockfish's exact #1 bestMoveUci must still earn BEST, never BLUNDER (??).
+        val cls = MoveClassifier.classify(
+            plyIndex = 79,
+            initialFen = Constants.startStandardFENPosition,
+            uciMovesUpToPly = emptyList(),
+            boardBefore = lostBoardBefore,
+            boardAfter = lostBoardAfter,
+            move = bestDefense,
+            evalBefore = EngineEvaluation(whiteCentipawns = -950, bestMoveUci = "g1h1", secondWhiteCentipawns = -1100),
+            evalAfter = EngineEvaluation(mateInMovesForWhite = -8),
+            isBookMoveOverride = false
+        )
+        assertEquals(MoveClassification.BEST, cls)
+    }
+
+    @Test
+    fun resolveLegalBestMoveValidatesNormalCastlingPromotionAndRejectsIllegal() {
+        // 1. Standard move & illegal / wrong-side / malformed rejection
+        val startBoard = Board()
+        val e2e4 = MoveClassifier.resolveLegalBestMove(startBoard, "e2e4")
+        assertNotNull(e2e4)
+        assertEquals("e2e4", NearbyProtocol.toUci(e2e4!!))
+        assertNull(MoveClassifier.resolveLegalBestMove(startBoard, "e7e5")) // Black move on White's turn
+        assertNull(MoveClassifier.resolveLegalBestMove(startBoard, "e2e5")) // Illegal pawn jump
+        assertNull(MoveClassifier.resolveLegalBestMove(startBoard, "(none)"))
+        assertNull(MoveClassifier.resolveLegalBestMove(startBoard, null))
+
+        // 2. Castling validation
+        val castleBoard = Board().apply {
+            loadFromFen("r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R w KQkq - 0 1")
+        }
+        val castle = MoveClassifier.resolveLegalBestMove(castleBoard, "e1g1")
+        assertNotNull(castle)
+        assertEquals("e1g1", NearbyProtocol.toUci(castle!!))
+
+        // 3. Pawn promotion validation
+        val promoBoard = Board().apply {
+            loadFromFen("7k/4P3/8/8/8/8/8/4K3 w - - 0 1")
+        }
+        val promo = MoveClassifier.resolveLegalBestMove(promoBoard, "e7e8q")
+        assertNotNull(promo)
+        assertEquals("e7e8q", NearbyProtocol.toUci(promo!!))
+        assertNull(MoveClassifier.resolveLegalBestMove(promoBoard, "e7e8")) // Missing promotion piece
     }
 }

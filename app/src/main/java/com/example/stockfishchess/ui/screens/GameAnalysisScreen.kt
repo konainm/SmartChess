@@ -145,8 +145,10 @@ fun GameAnalysisScreen(
     isAnalyzing: Boolean,
     analyzedPositions: Int,
     totalPositions: Int,
+    errorMessage: String? = null,
     canDeleteSavedAnalysis: Boolean = false,
     onDeleteAnalysis: () -> Unit = {},
+    onRetryAnalysis: () -> Unit = {},
     onMoveCategoryClick: (plyIndex: Int) -> Unit = {},
     onReviewClick: () -> Unit,
     onCancelAnalysis: () -> Unit,
@@ -260,7 +262,19 @@ fun GameAnalysisScreen(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            if (isAnalyzing || result == null) {
+            if (!isAnalyzing && errorMessage != null && result == null) {
+                AnalysisErrorView(
+                    message = errorMessage,
+                    onRetry = {
+                        onFeedback()
+                        onRetryAnalysis()
+                    },
+                    onBack = onBack,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                )
+            } else if (isAnalyzing || result == null) {
                 AnalysisProcessingView(
                     whiteName = request?.whiteName ?: "White",
                     blackName = request?.blackName ?: "Black",
@@ -568,6 +582,79 @@ fun GameAnalysisScreen(
                         fontWeight = FontWeight.SemiBold,
                         textAlign = TextAlign.Center
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnalysisErrorView(
+    message: String,
+    onRetry: () -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalAppColors.current
+    Box(
+        modifier = modifier.verticalScroll(rememberScrollState()),
+        contentAlignment = Alignment.Center
+    ) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(22.dp),
+            colors = CardDefaults.cardColors(containerColor = colors.cardBg),
+            elevation = CardDefaults.cardElevation(defaultElevation = colors.cardElevation),
+            border = BorderStroke(1.dp, colors.cardBorder)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = "Analysis Incomplete",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textSecondary,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(22.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onBack,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, colors.cardBorder),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Text("Back", color = colors.textPrimary, fontWeight = FontWeight.SemiBold)
+                    }
+                    ElevatedButton(
+                        onClick = onRetry,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.elevatedButtonColors(
+                            containerColor = colors.buttonPrimaryBg,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Text("Retry", fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         }

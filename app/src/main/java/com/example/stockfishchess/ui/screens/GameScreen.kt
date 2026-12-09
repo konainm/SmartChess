@@ -971,6 +971,10 @@ fun GameScreen(
                         canPlayPosition = isReplayMode && !isDisplayedPositionTerminal,
                         canShowBestMove = isReplayMode && !isDisplayedPositionTerminal && !isEngineThinking,
                         isBestMoveShown = isReplayMode && hintMove != null,
+                        canRequestHint = !isEngineThinking &&
+                            !isDisplayedPositionTerminal &&
+                            (!isNearbyMode || (!peerDisconnected && (currentViewIndex < moveHistory.size || isPlayersTurn))),
+                        isHintShown = !isReplayMode && hintMove != null,
                         hasCompletedAnalysis = hasCompletedAnalysis,
                         isNearbyMode = isNearbyMode,
                         isPlayersTurn = isPlayersTurn,
@@ -1038,7 +1042,12 @@ fun GameScreen(
                         },
                         allowHints = allowHints,
                         onHint = {
-                            onHintRequested()
+                            if (hintMove != null) {
+                                viewModel.setHintMove(null)
+                                onNavigationOrUndo()
+                            } else {
+                                onHintRequested()
+                            }
                         },
                         useAdaptiveGrid = useAdaptiveControls,
                         showPgnButton = usePgnDialog,
@@ -1245,6 +1254,10 @@ fun GameScreen(
                         canPlayPosition = isReplayMode && !isDisplayedPositionTerminal,
                         canShowBestMove = isReplayMode && !isDisplayedPositionTerminal && !isEngineThinking,
                         isBestMoveShown = isReplayMode && hintMove != null,
+                        canRequestHint = !isEngineThinking &&
+                            !isDisplayedPositionTerminal &&
+                            (!isNearbyMode || (!peerDisconnected && (currentViewIndex < moveHistory.size || isPlayersTurn))),
+                        isHintShown = !isReplayMode && hintMove != null,
                         hasCompletedAnalysis = hasCompletedAnalysis,
                         isNearbyMode = isNearbyMode,
                         isPlayersTurn = isPlayersTurn,
@@ -1312,7 +1325,12 @@ fun GameScreen(
                         },
                         allowHints = allowHints,
                         onHint = {
-                            onHintRequested()
+                            if (hintMove != null) {
+                                viewModel.setHintMove(null)
+                                onNavigationOrUndo()
+                            } else {
+                                onHintRequested()
+                            }
                         },
                         useAdaptiveGrid = useAdaptiveControls,
                         showPgnButton = usePgnDialog,
@@ -2425,6 +2443,8 @@ private fun GameControlRow(
     canPlayPosition: Boolean = false,
     canShowBestMove: Boolean = false,
     isBestMoveShown: Boolean = false,
+    canRequestHint: Boolean = false,
+    isHintShown: Boolean = false,
     hasCompletedAnalysis: Boolean = false,
     isNearbyMode: Boolean = false,
     isPlayersTurn: Boolean = true,
@@ -2613,11 +2633,9 @@ private fun GameControlRow(
                         add(
                             AdaptiveGameAction(
                                 label = "Hint",
-                                enabled = !isEngineThinking &&
-                                    currentViewIndex == moveHistorySize &&
-                                    (!isNearbyMode || (isPlayersTurn && !peerDisconnected)),
+                                enabled = canRequestHint,
                                 onClick = onHint,
-                                containerColor = accentContainer
+                                containerColor = if (isHintShown) Color(0xFF16A34A) else accentContainer
                             )
                         )
                     }
@@ -3043,12 +3061,10 @@ private fun GameControlRow(
             if (allowHints) {
                 ElevatedButton(
                     onClick = onHint,
-                    enabled = !isEngineThinking &&
-                        currentViewIndex == moveHistorySize &&
-                        (!isNearbyMode || (isPlayersTurn && !peerDisconnected)),
+                    enabled = canRequestHint,
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.elevatedButtonColors(
-                        containerColor = colors.chipSelectedBg,
+                        containerColor = if (isHintShown) Color(0xFF16A34A) else colors.chipSelectedBg,
                         contentColor = Color.White,
                         disabledContainerColor = colors.buttonDisabledBg,
                         disabledContentColor = colors.buttonDisabledText

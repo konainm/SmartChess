@@ -259,6 +259,17 @@ object MoveClassifier {
     val defaultConfig: ClassifierConfig = ClassifierConfig()
 
     /**
+     * Parses a UCI best-move string and verifies that it is strictly legal on [board].
+     * Guarantees Hint and Best Move arrows never render stale, cross-side, or illegal moves.
+     */
+    fun resolveLegalBestMove(board: Board, uci: String?): Move? {
+        if (uci.isNullOrBlank()) return null
+        val parsed = NearbyProtocol.parseUciMove(uci.trim(), board.sideToMove) ?: return null
+        val legalMoves = runCatching { MoveGenerator.generateLegalMoves(board) }.getOrDefault(emptyList())
+        return legalMoves.firstOrNull { it == parsed }
+    }
+
+    /**
      * Returns true when [boardBefore] has strictly one legal move available (forced / only move).
      * Used strictly for visual badges in Game Viewer mode; never affects Game Analysis counts
      * or accuracy calculations.
@@ -342,6 +353,10 @@ object MoveClassifier {
         config: ClassifierConfig = defaultConfig
     ): MoveClassification? {
         val moverSide = boardBefore.sideToMove
+        val playedUci = NearbyProtocol.toUci(move)
+        val bestUci = evalBefore.bestMoveUci?.lowercase()
+        val matchesPv1 = bestUci != null && playedUci == bestUci
+
         val moverMateBefore = moverMateMoves(evalBefore, moverSide)
         val moverMateAfter = moverMateMoves(evalAfter, moverSide)
         val walkedIntoMate = (moverMateBefore == null || moverMateBefore >= 0) &&
@@ -350,7 +365,7 @@ object MoveClassifier {
         // 1. Opening book moves (awarded continuously while inside known theory,
         //    unless the move delivers checkmate or walks directly into forced mate).
         val isBook = isBookMoveOverride ?: isOpeningBookMove(initialFen, uciMovesUpToPly)
-        if (isBook && !boardAfter.isMated && !walkedIntoMate) {
+        if (isBook && !boardAfter.isMated && !(walkedIntoMate && !matchesPv1)) {
             return MoveClassification.BOOK
         }
 
@@ -362,14 +377,11 @@ object MoveClassifier {
             return MoveClassification.BEST
         }
 
-        // 3. Walked into forced mate -> always Blunder (??)
-        if (walkedIntoMate) {
+        // 3. Walked into forced mate -> Blunder (??), unless the player played the engine's #1 best
+        //    defense in an already-lost position where forced mate only appeared 1 ply deeper.
+        if (walkedIntoMate && !matchesPv1) {
             return MoveClassification.BLUNDER
         }
-
-        val playedUci = NearbyProtocol.toUci(move)
-        val bestUci = evalBefore.bestMoveUci?.lowercase()
-        val matchesPv1 = bestUci != null && playedUci == bestUci
 
         val epBefore = moverExpectedPoints(evalBefore, moverSide, config.preferNativeWdl)
         val epAfter = when {
@@ -381,9 +393,6 @@ object MoveClassifier {
         val epSecond = moverSecondExpectedPoints(evalBefore, moverSide, config.preferNativeWdl)
         val secondEpDrop = if (epSecond != null) (epBefore - epSecond).coerceAtLeast(0.0) else null
 
-        // Guard against 1-ply horizon reversals where PV1 at ply i turns out to lose sharply at ply i+1
-        val effectiveMatchesPv1 = matchesPv1 && epLoss <= config.excellentEpMax
-
         val hadForcedMate = moverMateBefore != null && moverMateBefore > 0
         val stillHasForcedMate = boardAfter.isMated || (moverMateAfter != null && moverMateAfter > 0)
 
@@ -392,7 +401,7 @@ object MoveClassifier {
         //    (2) Genuine material sacrifice verified via SEE and/or PV after move (rejecting equal exchanges)
         //    (3) Resulting position is not losing (EP_after >= 0.45 or delivers/keeps forced mate)
         //    (4) Not already completely winning without it (EP(PV2) < 0.85)
-        val isSoundForBrilliant = (effectiveMatchesPv1 || epLoss <= config.brilliantMaxEpLoss) &&
+        val isSoundForBrilliant = (matchesPv1 || epLoss <= config.brilliantMaxEpLoss) &&
             (epAfter >= config.brilliantMinEpAfter || stillHasForcedMate)
         val notAlreadyWonWithoutSacrifice = if (epSecond != null) {
             epSecond < config.brilliantMaxPv2Ep
@@ -418,7 +427,7 @@ object MoveClassifier {
         //    (2) Large MultiPV gap: EP(PV1) - EP(PV2) >= 0.12
         //    (3) Meaningful state: EP_after >= 0.40 and EP(PV2) < 0.80
         val trivialRecapture = isTrivialRecapture(boardBefore, move, previousMove)
-        if (effectiveMatchesPv1 && !trivialRecapture) {
+        if (matchesPv1 && !trivialRecapture) {
             val isGreatViaMultiPv = epSecond != null &&
                 (epBefore - epSecond) >= config.greatMinPvGap &&
                 (epAfter >= config.greatMinEpAfter || stillHasForcedMate) &&
@@ -435,6 +444,12 @@ object MoveClassifier {
                     return MoveClassification.GREAT
                 }
             }
+        }
+
+        // Playing the engine's exact #1 choice (PV1) is always Best when it didn't qualify for
+        // Book/Brilliant/Great, guaranteeing 100% consistency with the Best Move / Hint arrow.
+        if (matchesPv1) {
+            return MoveClassification.BEST
         }
 
         // 6. Miss (✕): Missed forced mate or failed to punish opponent's error / winning tactic
@@ -459,7 +474,7 @@ object MoveClassifier {
 
         // 7. Standard Expected Points Loss (ΔEP) buckets
         return when {
-            effectiveMatchesPv1 || epLoss <= config.bestEpTolerance -> MoveClassification.BEST
+            epLoss <= config.bestEpTolerance -> MoveClassification.BEST
             epLoss <= config.excellentEpMax -> MoveClassification.EXCELLENT
             epLoss <= config.goodEpMax -> MoveClassification.GOOD
             epLoss <= config.inaccuracyEpMax -> MoveClassification.INACCURACY
