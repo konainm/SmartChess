@@ -28,13 +28,10 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,24 +51,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.stockfishchess.R
 import com.example.stockfishchess.game.BoardPieceOrientation
+import com.example.stockfishchess.game.EngineStrength
 import com.example.stockfishchess.ui.components.AdaptiveSliderHeader
 import com.example.stockfishchess.ui.components.AdaptiveSliderRangeRow
 import com.example.stockfishchess.ui.components.AppBackButtonRow
+import com.example.stockfishchess.ui.components.AppCircularSlider
+import com.example.stockfishchess.ui.components.EngineStrengthSlider
 import com.example.stockfishchess.ui.components.TimeControlSelector
 import com.example.stockfishchess.ui.theme.LocalAppColors
 import com.example.stockfishchess.utils.DeviceInfo
 import com.github.bhlangonijr.chesslib.Side
-import kotlin.math.roundToInt
-
-internal fun formatStrengthLabel(elo: Int): String = when {
-    elo <= 500 -> "Min"
-    elo >= 3650 -> "3650 ELO (Max)"
-    elo < 1100 -> "Beginner"
-    elo < 1700 -> "Intermediate"
-    elo < 2300 -> "Advanced"
-    elo < 2900 -> "Master"
-    else -> "Grandmaster"
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -85,8 +74,8 @@ fun GameSetupScreen(
     var selectedTime by rememberSaveable { mutableIntStateOf(0) }
     var selectedIncrement by rememberSaveable { mutableIntStateOf(0) }
     var selectedColor by rememberSaveable { mutableStateOf(Side.WHITE) }
-    var selectedElo by rememberSaveable { mutableFloatStateOf(3650f) }
-    var selectedMaxThinkTime by rememberSaveable { mutableFloatStateOf(61f) }
+    var selectedElo by rememberSaveable { mutableIntStateOf(EngineStrength.MAX_ELO) }
+    var selectedMaxThinkTime by rememberSaveable { mutableIntStateOf(61) }
     var selectedOrientation by rememberSaveable { mutableStateOf(BoardPieceOrientation.FACE_WHITE) }
     var allowHints by rememberSaveable { mutableStateOf(true) }
 
@@ -299,7 +288,7 @@ fun GameSetupScreen(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                // Engine ELO Card
+                // Engine Strength Card
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(20.dp),
@@ -308,42 +297,10 @@ fun GameSetupScreen(
                     border = BorderStroke(1.dp, colors.cardBorder)
                 ) {
                     Column(modifier = Modifier.padding(cardPadding)) {
-                        AdaptiveSliderHeader(
-                            title = "Engine Strength",
-                            valueText = formatStrengthLabel(selectedElo.roundToInt())
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        val sliderColors = SliderDefaults.colors(
-                            thumbColor = colors.accent,
-                            activeTrackColor = colors.progressActive,
-                            inactiveTrackColor = colors.chipUnselectedBg,
-                            activeTickColor = Color.Transparent,
-                            inactiveTickColor = Color.Transparent
-                        )
-                        Slider(
-                            value = selectedElo,
-                            onValueChange = { raw ->
-                                val snapped = ((raw / 50f).roundToInt() * 50).coerceIn(500, 3650)
-                                if (snapped != selectedElo.roundToInt()) {
-                                    selectedElo = snapped.toFloat()
-                                    onFeedback()
-                                }
-                            },
-                            valueRange = 500f..3650f,
-                            steps = 62,
-                            colors = sliderColors,
-                            track = { sliderState ->
-                                SliderDefaults.Track(
-                                    sliderState = sliderState,
-                                    colors = sliderColors,
-                                    drawStopIndicator = null,
-                                    drawTick = { _, _ -> }
-                                )
-                            }
-                        )
-                        AdaptiveSliderRangeRow(
-                            minLabel = "Min",
-                            maxLabel = "3650 (Max)"
+                        EngineStrengthSlider(
+                            elo = selectedElo,
+                            onEloChange = { selectedElo = it },
+                            onFeedback = onFeedback
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                         val context = LocalContext.current
@@ -374,46 +331,41 @@ fun GameSetupScreen(
                         border = BorderStroke(1.dp, colors.cardBorder)
                     ) {
                         Column(modifier = Modifier.padding(cardPadding)) {
-                            val thinkTimeValue = selectedMaxThinkTime.roundToInt()
+                            val thinkTimeLabel = if (selectedMaxThinkTime == 61) "No Limit (Max)" else "$selectedMaxThinkTime sec"
                             AdaptiveSliderHeader(
                                 title = "Engine Think Time Per Move",
-                                valueText = if (thinkTimeValue == 61) "No Limit (Max)" else "$thinkTimeValue sec"
+                                valueText = thinkTimeLabel
                             )
                             Spacer(modifier = Modifier.height(8.dp))
-                            val sliderColors = SliderDefaults.colors(
-                                thumbColor = colors.accent,
-                                activeTrackColor = colors.progressActive,
-                                inactiveTrackColor = colors.chipUnselectedBg,
-                                activeTickColor = Color.Transparent,
-                                inactiveTickColor = Color.Transparent
-                            )
-                            Slider(
+                            AppCircularSlider(
                                 value = selectedMaxThinkTime,
-                                onValueChange = { raw ->
-                                    val snapped = raw.roundToInt()
-                                    if (snapped != selectedMaxThinkTime.roundToInt()) {
-                                        selectedMaxThinkTime = snapped.toFloat()
+                                valueRange = 3..61,
+                                onValueChange = { selectedMaxThinkTime = it },
+                                contentDescription = "Engine Think Time Per Move",
+                                stateDescription = thinkTimeLabel,
+                                onFeedback = onFeedback
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            AdaptiveSliderRangeRow(
+                                minLabel = "3 sec",
+                                maxLabel = "No Limit (Max)",
+                                highlightMin = selectedMaxThinkTime == 3,
+                                highlightMax = selectedMaxThinkTime == 61,
+                                onMinClick = {
+                                    if (selectedMaxThinkTime != 3) {
+                                        selectedMaxThinkTime = 3
                                         onFeedback()
                                     }
                                 },
-                                valueRange = 3f..61f,
-                                steps = 57,
-                                colors = sliderColors,
-                                track = { sliderState ->
-                                    SliderDefaults.Track(
-                                        sliderState = sliderState,
-                                        colors = sliderColors,
-                                        drawStopIndicator = null,
-                                        drawTick = { _, _ -> }
-                                    )
+                                onMaxClick = {
+                                    if (selectedMaxThinkTime != 61) {
+                                        selectedMaxThinkTime = 61
+                                        onFeedback()
+                                    }
                                 }
                             )
-                            AdaptiveSliderRangeRow(
-                                minLabel = "3 sec",
-                                maxLabel = "No Limit (Max)"
-                            )
 
-                            if (selectedMaxThinkTime < 61f) {
+                            if (selectedMaxThinkTime < 61) {
                                 Spacer(modifier = Modifier.height(12.dp))
                                 Text(
                                     text = "Warning: Limiting think time restricts calculation depth, which may prevent the engine from finding the absolute best moves.",
@@ -737,8 +689,8 @@ fun GameSetupScreen(
 
             ElevatedButton(
                 onClick = { 
-                    val maxThinkTime = if (selectedTime == 0) selectedMaxThinkTime.roundToInt().takeIf { it <= 60 } else null
-                    onStartGame(selectedTime, selectedIncrement, selectedColor, selectedElo.toInt(), selectedOrientation, allowHints, maxThinkTime) 
+                    val maxThinkTime = if (selectedTime == 0) selectedMaxThinkTime.takeIf { it <= 60 } else null
+                    onStartGame(selectedTime, selectedIncrement, selectedColor, selectedElo, selectedOrientation, allowHints, maxThinkTime) 
                 },
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.elevatedButtonColors(

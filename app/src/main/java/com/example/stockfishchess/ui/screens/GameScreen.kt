@@ -55,8 +55,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -104,6 +102,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.stockfishchess.engine.EngineEvaluation
 import com.example.stockfishchess.game.BoardPieceOrientation
+import com.example.stockfishchess.game.EngineStrength
 import com.example.stockfishchess.game.GameMode
 import com.example.stockfishchess.game.GameViewModel
 import com.example.stockfishchess.game.MaterialTracker
@@ -112,10 +111,9 @@ import com.example.stockfishchess.game.MoveRecord
 import com.example.stockfishchess.game.OpeningBook
 import com.example.stockfishchess.game.PgnFormatter
 import com.example.stockfishchess.game.PreMoveHelper
-import com.example.stockfishchess.ui.components.AdaptiveSliderHeader
-import com.example.stockfishchess.ui.components.AdaptiveSliderRangeRow
 import com.example.stockfishchess.ui.components.AppBackButtonRow
 import com.example.stockfishchess.ui.components.ChessBoard
+import com.example.stockfishchess.ui.components.EngineStrengthSlider
 import com.example.stockfishchess.ui.components.ForcedMoveBadge
 import com.example.stockfishchess.ui.components.MoveClassificationBadge
 import com.example.stockfishchess.ui.components.PieceView
@@ -321,7 +319,7 @@ fun GameScreen(
     var showMoveHistoryDialog by rememberSaveable { mutableStateOf(false) }
     var playPositionMode by rememberSaveable { mutableStateOf(GameMode.ONE_PLAYER) }
     var playPositionColor by rememberSaveable { mutableStateOf(Side.WHITE) }
-    var playPositionElo by rememberSaveable { mutableFloatStateOf(3650f) }
+    var playPositionElo by rememberSaveable { mutableIntStateOf(EngineStrength.MAX_ELO) }
     val coroutineScope = rememberCoroutineScope()
 
     // Initialize board orientation on entering screen/mode and on Nearby rematch color swap,
@@ -479,11 +477,7 @@ fun GameScreen(
     }
 
     val engineElo by viewModel.engineElo.collectAsState()
-    val engineTitle = if (engineElo >= 3650) {
-        "Engine (3650 ELO)"
-    } else {
-        "Engine (${formatStrengthLabel(engineElo)})"
-    }
+    val engineTitle = "Engine (${EngineStrength.formatCompactLabel(engineElo)})"
     val hasImportedPlayPositionLabels = isPlayPositionSession &&
         replayWhiteLabel != null &&
         replayBlackLabel != null
@@ -1651,7 +1645,6 @@ fun GameScreen(
     }
 
     if (showPlayPositionDialog && isReplayMode) {
-        val snappedElo = ((playPositionElo / 50f).roundToInt() * 50).coerceIn(500, 3650)
         val dialogFontScale = LocalDensity.current.fontScale
         AlertDialog(
             onDismissRequest = { showPlayPositionDialog = false },
@@ -1785,7 +1778,12 @@ fun GameScreen(
                         }
                     }
 
-                    if (playPositionMode == GameMode.ONE_PLAYER) {
+                    val isEngineMode = playPositionMode == GameMode.ONE_PLAYER
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer { alpha = if (isEngineMode) 1f else 0.45f }
+                    ) {
                         Spacer(modifier = Modifier.height(16.dp))
                         Text(
                             text = "Play As",
@@ -1809,7 +1807,7 @@ fun GameScreen(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(12.dp))
-                                            .clickable {
+                                            .clickable(enabled = isEngineMode) {
                                                 onNavigationOrUndo()
                                                 playPositionColor = side
                                             },
@@ -1856,7 +1854,7 @@ fun GameScreen(
                                         modifier = Modifier
                                             .weight(1f)
                                             .clip(RoundedCornerShape(12.dp))
-                                            .clickable {
+                                            .clickable(enabled = isEngineMode) {
                                                 onNavigationOrUndo()
                                                 playPositionColor = side
                                             },
@@ -1900,39 +1898,12 @@ fun GameScreen(
                         }
 
                         Spacer(modifier = Modifier.height(14.dp))
-                        AdaptiveSliderHeader(
-                            title = "Engine Strength",
-                            valueText = if (snappedElo >= 3650) {
-                                "3650 ELO (Max)"
-                            } else {
-                                "$snappedElo • ${formatStrengthLabel(snappedElo)}"
-                            },
-                            titleStyle = MaterialTheme.typography.labelMedium,
-                            valueStyle = MaterialTheme.typography.labelMedium,
-                            titleColor = colors.textSecondary,
-                            valueColor = colors.accent
-                        )
-                        Slider(
-                            value = playPositionElo,
-                            onValueChange = { playPositionElo = it },
-                            valueRange = 500f..3650f,
-                            colors = SliderDefaults.colors(
-                                thumbColor = colors.accent,
-                                activeTrackColor = colors.accent,
-                                inactiveTrackColor = colors.progressTrack
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        AdaptiveSliderRangeRow(
-                            minLabel = "Min",
-                            maxLabel = "3650 (Max)"
-                        )
-                    } else {
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = "Analyze Position.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textSecondary
+                        EngineStrengthSlider(
+                            elo = playPositionElo,
+                            onEloChange = { playPositionElo = it },
+                            enabled = isEngineMode,
+                            compact = true,
+                            onFeedback = onNavigationOrUndo
                         )
                     }
                 }
@@ -1956,7 +1927,7 @@ fun GameScreen(
                         onPlayPositionFromReplay(
                             playPositionMode,
                             if (playPositionMode == GameMode.ONE_PLAYER) playPositionColor else Side.WHITE,
-                            snappedElo
+                            playPositionElo
                         )
                     },
                     colors = ButtonDefaults.elevatedButtonColors(

@@ -1,5 +1,7 @@
 package com.example.stockfishchess.ui.components
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -9,6 +11,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -58,7 +61,12 @@ fun AdaptiveSliderHeader(
 fun AdaptiveSliderRangeRow(
     minLabel: String,
     maxLabel: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    highlightMin: Boolean = false,
+    highlightMax: Boolean = false,
+    enabled: Boolean = true,
+    onMinClick: (() -> Unit)? = null,
+    onMaxClick: (() -> Unit)? = null
 ) {
     val colors = LocalAppColors.current
     Row(
@@ -69,16 +77,44 @@ fun AdaptiveSliderRangeRow(
         Text(
             text = minLabel,
             style = MaterialTheme.typography.bodySmall,
-            color = colors.textSecondary,
+            fontWeight = if (highlightMin) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (highlightMin) colors.accent else colors.textSecondary,
             textAlign = TextAlign.Start,
-            modifier = Modifier.weight(1f)
+            modifier = Modifier
+                .weight(1f)
+                .then(
+                    if (onMinClick != null) {
+                        Modifier.clickable(
+                            enabled = enabled,
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onMinClick
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
         )
         Text(
             text = maxLabel,
             style = MaterialTheme.typography.bodySmall,
-            color = colors.textSecondary,
+            fontWeight = if (highlightMax) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (highlightMax) colors.accent else colors.textSecondary,
             textAlign = TextAlign.End,
-            modifier = Modifier.weight(1f)
+            modifier = Modifier
+                .weight(1f)
+                .then(
+                    if (onMaxClick != null) {
+                        Modifier.clickable(
+                            enabled = enabled,
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onMaxClick
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
         )
     }
 }

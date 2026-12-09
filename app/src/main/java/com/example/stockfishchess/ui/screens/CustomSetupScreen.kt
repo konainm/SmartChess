@@ -32,13 +32,11 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
@@ -58,10 +56,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.example.stockfishchess.ui.components.AdaptiveSliderHeader
-import com.example.stockfishchess.ui.components.AdaptiveSliderRangeRow
+import com.example.stockfishchess.game.EngineStrength
 import com.example.stockfishchess.ui.components.AppBackButtonRow
 import com.example.stockfishchess.ui.components.ChessBoard
+import com.example.stockfishchess.ui.components.EngineStrengthSlider
 import com.example.stockfishchess.ui.components.PieceView
 import com.example.stockfishchess.utils.BoardStyle
 import com.example.stockfishchess.utils.DeviceInfo
@@ -224,7 +222,7 @@ fun CustomSetupScreen(
     var isEngineGame by rememberSaveable { mutableStateOf(true) }
     var isEngineNext by rememberSaveable { mutableStateOf(false) }
     var isFlipped by rememberSaveable { mutableStateOf(false) }
-    var selectedElo by rememberSaveable { mutableFloatStateOf(3650f) }
+    var selectedElo by rememberSaveable { mutableIntStateOf(EngineStrength.MAX_ELO) }
     var setupErrors by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
 
     val whitePieces = listOf(
@@ -347,13 +345,10 @@ fun CustomSetupScreen(
                             setupErrors = emptyList()
                             onFeedback()
                         },
-                        onEloChange = { raw ->
-                            val snapped = ((raw / 50f).roundToInt() * 50).coerceIn(500, 3650)
-                            if (snapped != selectedElo.roundToInt()) {
-                                selectedElo = snapped.toFloat()
-                                onFeedback()
-                            }
+                        onEloChange = { newElo ->
+                            selectedElo = newElo
                         },
+                        onFeedback = onFeedback,
                         onStartClick = {
                             val errors = validateStartPositionAll(board, sideToMove)
                             if (errors.isNotEmpty()) {
@@ -362,7 +357,7 @@ fun CustomSetupScreen(
                             } else {
                                 val finalFen = buildCustomSetupFen(board, sideToMove)
                                 val playerColor = if (isEngineGame && isEngineNext) sideToMove.flip() else sideToMove
-                                onStartGame(finalFen, isEngineGame, playerColor, selectedElo.toInt())
+                                onStartGame(finalFen, isEngineGame, playerColor, selectedElo)
                             }
                         }
                     )
@@ -455,13 +450,10 @@ fun CustomSetupScreen(
                             setupErrors = emptyList()
                             onFeedback()
                         },
-                        onEloChange = { raw ->
-                            val snapped = ((raw / 50f).roundToInt() * 50).coerceIn(500, 3650)
-                            if (snapped != selectedElo.roundToInt()) {
-                                selectedElo = snapped.toFloat()
-                                onFeedback()
-                            }
+                        onEloChange = { newElo ->
+                            selectedElo = newElo
                         },
+                        onFeedback = onFeedback,
                         onStartClick = {
                             val errors = validateStartPositionAll(board, sideToMove)
                             if (errors.isNotEmpty()) {
@@ -470,7 +462,7 @@ fun CustomSetupScreen(
                             } else {
                                 val finalFen = buildCustomSetupFen(board, sideToMove)
                                 val playerColor = if (isEngineGame && isEngineNext) sideToMove.flip() else sideToMove
-                                onStartGame(finalFen, isEngineGame, playerColor, selectedElo.toInt())
+                                onStartGame(finalFen, isEngineGame, playerColor, selectedElo)
                             }
                         }
                     )
@@ -636,14 +628,15 @@ private fun CustomSetupControls(
     sideToMove: Side,
     isEngineGame: Boolean,
     isEngineNext: Boolean,
-    selectedElo: Float,
+    selectedElo: Int,
     onSelectPiece: (Piece) -> Unit,
     onSideToMoveChange: (Side) -> Unit,
     onIsEngineGameChange: (Boolean) -> Unit,
     onIsEngineNextChange: (Boolean) -> Unit,
     onFlipBoard: () -> Unit,
     onClearBoard: () -> Unit,
-    onEloChange: (Float) -> Unit,
+    onEloChange: (Int) -> Unit,
+    onFeedback: () -> Unit,
     onStartClick: () -> Unit
 ) {
     val colors = com.example.stockfishchess.ui.theme.LocalAppColors.current
@@ -939,36 +932,11 @@ private fun CustomSetupControls(
         border = BorderStroke(1.dp, colors.cardBorder)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            AdaptiveSliderHeader(
-                title = "Engine Strength",
-                valueText = formatStrengthLabel(selectedElo.roundToInt())
-            )
-            val sliderColors = SliderDefaults.colors(
-                thumbColor = colors.accent,
-                activeTrackColor = colors.progressActive,
-                inactiveTrackColor = colors.chipUnselectedBg,
-                activeTickColor = Color.Transparent,
-                inactiveTickColor = Color.Transparent
-            )
-            Slider(
-                value = selectedElo,
-                onValueChange = onEloChange,
+            EngineStrengthSlider(
+                elo = selectedElo,
+                onEloChange = onEloChange,
                 enabled = isEngineGame,
-                valueRange = 500f..3650f,
-                steps = 62,
-                colors = sliderColors,
-                track = { sliderState ->
-                    SliderDefaults.Track(
-                        sliderState = sliderState,
-                        colors = sliderColors,
-                        drawStopIndicator = null,
-                        drawTick = { _, _ -> }
-                    )
-                }
-            )
-            AdaptiveSliderRangeRow(
-                minLabel = "Min",
-                maxLabel = "3650 (Max)"
+                onFeedback = onFeedback
             )
             Spacer(modifier = Modifier.height(8.dp))
             val context = LocalContext.current

@@ -96,7 +96,7 @@ object SavedGamesCodec {
                 game.savedAtMs.toString(),
                 game.mode.name,
                 game.playerSide.name,
-                game.engineElo.coerceIn(500, 3650).toString(),
+                game.engineElo.coerceIn(EngineStrength.MIN_ELO, EngineStrength.MAX_ELO).toString(),
                 game.timeMinutes.coerceIn(0, 180).toString(),
                 game.whiteTimeMs.coerceIn(0L, MAX_TIME_MS).toString(),
                 game.blackTimeMs.coerceIn(0L, MAX_TIME_MS).toString(),
@@ -130,7 +130,7 @@ object SavedGamesCodec {
             val savedAtMs = parts[2].toLongOrNull() ?: continue
             val mode = runCatching { GameMode.valueOf(parts[3]) }.getOrDefault(GameMode.TWO_PLAYER)
             val playerSide = if (parts[4].uppercase() == "BLACK") Side.BLACK else Side.WHITE
-            val engineElo = (parts[5].toIntOrNull() ?: 3650).coerceIn(500, 3650)
+            val engineElo = (parts[5].toIntOrNull() ?: EngineStrength.MAX_ELO).coerceIn(EngineStrength.MIN_ELO, EngineStrength.MAX_ELO)
             val timeMinutes = (parts[6].toIntOrNull() ?: 0).coerceIn(0, 180)
             val whiteTimeMs = (parts[7].toLongOrNull() ?: 0L).coerceIn(0L, MAX_TIME_MS)
             val blackTimeMs = (parts[8].toLongOrNull() ?: 0L).coerceIn(0L, MAX_TIME_MS)

@@ -4,12 +4,16 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -34,6 +38,14 @@ namespace {
 
 constexpr size_t kMaxFenLength = 160;
 
+struct WeakCandidate {
+    std::string move;
+    int samplingScore = 0;
+    bool isMateInOne = false;
+    int depth = 0;
+    bool exact = false;
+};
+
 struct EvalSlotState {
     std::mutex mutex;
     std::string bestMove;
@@ -57,6 +69,10 @@ struct EvalSlotState {
     int secondScoreValue = 0;
     std::string secondWdl;
 
+    bool collectWeakCandidates = false;
+    int weakBestDepth = 0;
+    std::unordered_map<std::string, WeakCandidate> weakCandidates;
+
     void reset() {
         std::lock_guard<std::mutex> lock(mutex);
         bestMove.clear();
@@ -77,6 +93,16 @@ struct EvalSlotState {
         secondScoreIsMate = false;
         secondScoreValue = 0;
         secondWdl.clear();
+        collectWeakCandidates = false;
+        weakBestDepth = 0;
+        weakCandidates.clear();
+    }
+
+    void enableWeakCandidateCollection() {
+        std::lock_guard<std::mutex> lock(mutex);
+        collectWeakCandidates = true;
+        weakBestDepth = 0;
+        weakCandidates.clear();
     }
 
     std::string encodeResult() {
@@ -191,6 +217,113 @@ int scoreRank(bool isMate, int value) {
     return -1000000;
 }
 
+int weakSamplingScore(bool isMate, int value) {
+    if (isMate) {
+        if (value > 0) {
+            return 2000 + std::max(0, 400 - value * 40);
+        }
+        if (value < 0) {
+            return -2000 + std::min(400, (-value) * 40);
+        }
+        return -2000;
+    }
+    return std::clamp(value, -1500, 1500);
+}
+
+std::string pickWeakMove(
+    const std::unordered_map<std::string, WeakCandidate>& candidateMap,
+    int bestDepth,
+    int clampedElo,
+    const std::string& fallbackBestMove) {
+    if (candidateMap.empty()) {
+        return fallbackBestMove;
+    }
+
+    std::vector<WeakCandidate> candidates;
+    candidates.reserve(candidateMap.size());
+    for (const auto& [_, cand] : candidateMap) {
+        if (cand.depth == bestDepth) {
+            candidates.push_back(cand);
+        }
+    }
+    if (candidates.size() < 2 && candidateMap.size() > candidates.size()) {
+        candidates.clear();
+        for (const auto& [_, cand] : candidateMap) {
+            candidates.push_back(cand);
+        }
+    }
+    if (candidates.empty()) {
+        return fallbackBestMove;
+    }
+    if (candidates.size() == 1) {
+        return candidates[0].move;
+    }
+
+    std::sort(candidates.begin(), candidates.end(), [](const WeakCandidate& a, const WeakCandidate& b) {
+        return a.samplingScore > b.samplingScore;
+    });
+
+    // Normalized progress from 200 (lowest Beginner) to 1319 (top of Novice, right below Stockfish 1320).
+    constexpr int kWeakMinElo = 200;
+    constexpr int kWeakMaxElo = 1319;
+    const double t = std::clamp(
+        static_cast<double>(clampedElo - kWeakMinElo) / static_cast<double>(kWeakMaxElo - kWeakMinElo),
+        0.0,
+        1.0);
+
+    thread_local std::mt19937_64 rng([]() {
+        std::random_device rd;
+        uint64_t seed = (static_cast<uint64_t>(rd()) << 32) ^ static_cast<uint64_t>(rd());
+        seed ^= static_cast<uint64_t>(
+            std::chrono::steady_clock::now().time_since_epoch().count());
+        return std::mt19937_64(seed);
+    }());
+    std::uniform_real_distribution<double> uni01(0.0, 1.0);
+
+    // Beginners occasionally miss mate-in-1; Novices spot it almost every time.
+    if (candidates[0].isMateInOne) {
+        const double spotMateProb = 0.45 + 0.53 * t;
+        if (uni01(rng) < spotMateProb) {
+            return candidates[0].move;
+        }
+    }
+
+    // Exponential Boltzmann temperature from 460 cp (200) down to ~40 cp (1319).
+    const double temperature = 460.0 * std::exp(-2.45 * t);
+    const int bestScore = candidates[0].samplingScore;
+
+    std::vector<double> weights;
+    weights.reserve(candidates.size());
+    double totalWeight = 0.0;
+    for (const auto& cand : candidates) {
+        const int delta = std::max(0, bestScore - cand.samplingScore);
+        const double w = std::exp(-static_cast<double>(delta) / temperature);
+        weights.push_back(w);
+        totalWeight += w;
+    }
+    if (totalWeight <= 0.0 || !std::isfinite(totalWeight)) {
+        return candidates[0].move;
+    }
+
+    const double pick = uni01(rng) * totalWeight;
+    double accum = 0.0;
+    for (size_t i = 0; i < candidates.size(); ++i) {
+        accum += weights[i];
+        if (pick <= accum) {
+            LOGD("pickWeakMove elo=%d T=%.1f candidates=%zu top=%s(%d) picked=%s(%d)",
+                 clampedElo,
+                 temperature,
+                 candidates.size(),
+                 candidates[0].move.c_str(),
+                 candidates[0].samplingScore,
+                 candidates[i].move.c_str(),
+                 candidates[i].samplingScore);
+            return candidates[i].move;
+        }
+    }
+    return candidates.back().move;
+}
+
 std::pair<bool, int> extractScorePair(const Stockfish::Score& score) {
     bool isMate = false;
     int value = 0;
@@ -277,6 +410,33 @@ void attachCallbacks(Stockfish::Engine& engine, std::shared_ptr<EvalSlotState> s
         state->lastTimeMs = info.timeMs;
         const bool isExact = info.bound.empty();
         const bool isLowerBound = (info.bound == "lowerbound");
+        if (state->collectWeakCandidates && !info.pv.empty()) {
+            const auto spacePos = info.pv.find(' ');
+            std::string uciMove(spacePos == std::string_view::npos
+                                    ? info.pv
+                                    : info.pv.substr(0, spacePos));
+            if (uciMove.size() >= 4 && uciMove.size() <= 5) {
+                auto [isMate, scoreVal] = extractScorePair(info.score);
+                const int sampling = weakSamplingScore(isMate, scoreVal);
+                const bool mateInOne = isMate && scoreVal == 1;
+                auto it = state->weakCandidates.find(uciMove);
+                if (it == state->weakCandidates.end() ||
+                    info.depth > it->second.depth ||
+                    (info.depth == it->second.depth && (isExact || !it->second.exact))) {
+                    WeakCandidate cand;
+                    cand.move = uciMove;
+                    cand.samplingScore = sampling;
+                    cand.isMateInOne = mateInOne;
+                    cand.depth = info.depth;
+                    cand.exact = isExact;
+                    state->weakCandidates.insert_or_assign(uciMove, std::move(cand));
+                }
+                if (info.depth > state->weakBestDepth) {
+                    state->weakBestDepth = info.depth;
+                }
+            }
+        }
+
         if (info.multiPV <= 1) {
             bool improvingLowerBound = false;
             if (isLowerBound && state->hasLastScore) {
@@ -572,10 +732,24 @@ Java_com_example_stockfishchess_engine_StockfishEngine_nativeGetBestMove(
 
     g_primaryState->reset();
 
+    const int clampedElo = std::clamp(static_cast<int>(elo), 200, 3650);
+    const bool useCustomWeakSearch = (clampedElo < Stockfish::Search::Skill::LowestElo);
+
     // Restore full multi-core strength and optimal hash for live gameplay
     applyThreads(*engine, g_defaultThreads);
     applyHashMB(*engine, g_defaultHashMB);
-    applyMultiPV(*engine, 1);
+    if (useCustomWeakSearch) {
+        // Clear TT before shallow weak-level sampling so prior deep Hints never leak tactics
+        // into Beginner/Novice moves.
+        const int weakMultiPV = (clampedElo < 760) ? 25 : (clampedElo <= 1050 ? 16 : 12);
+        applyMultiPV(*engine, weakMultiPV);
+        applyStrengthOptions(*engine, false, 20, -1);
+        applyShowWdl(*engine, false);
+        safeSearchClear(*engine);
+        g_primaryState->enableWeakCandidateCollection();
+    } else {
+        applyMultiPV(*engine, 1);
+    }
 
     auto posErr = engine->set_position(fen, {});
     if (posErr.has_value()) {
@@ -583,61 +757,71 @@ Java_com_example_stockfishchess_engine_StockfishEngine_nativeGetBestMove(
         return nullptr;
     }
 
-    int clampedElo = std::clamp(static_cast<int>(elo), 500, 3650);
-
     Stockfish::Search::LimitsType limits;
     limits.startTime = Stockfish::now();
 
-    if (isUnlimited) {
-        if (clampedElo > Stockfish::Search::Skill::HighestElo) {
-            limits.time[Stockfish::WHITE] = 120000;
-            limits.time[Stockfish::BLACK] = 120000;
-            limits.inc[Stockfish::WHITE] = 2000;
-            limits.inc[Stockfish::BLACK] = 2000;
-        } else {
-            limits.time[Stockfish::WHITE] = 60000;
-            limits.time[Stockfish::BLACK] = 60000;
-            limits.inc[Stockfish::WHITE] = 1000;
-            limits.inc[Stockfish::BLACK] = 1000;
-        }
-    } else {
-        limits.time[Stockfish::WHITE] = std::max<Stockfish::TimePoint>(100, static_cast<Stockfish::TimePoint>(whiteTimeMs));
-        limits.time[Stockfish::BLACK] = std::max<Stockfish::TimePoint>(100, static_cast<Stockfish::TimePoint>(blackTimeMs));
-    }
-
-    if (maxThinkTimeMs > 0) {
-        Stockfish::TimePoint clampedMax = std::clamp<Stockfish::TimePoint>(
-            static_cast<Stockfish::TimePoint>(maxThinkTimeMs), 50, 60000);
-        limits.time[Stockfish::WHITE] = std::min<Stockfish::TimePoint>(limits.time[Stockfish::WHITE], clampedMax);
-        limits.time[Stockfish::BLACK] = std::min<Stockfish::TimePoint>(limits.time[Stockfish::BLACK], clampedMax);
-        limits.movetime = clampedMax;
-    }
-
-    if (clampedElo > Stockfish::Search::Skill::HighestElo) {
-        applyStrengthOptions(*engine, false, 20, -1);
-        limits.depth = 0;
-    } else if (clampedElo >= Stockfish::Search::Skill::LowestElo) {
-        int uciElo = std::clamp(clampedElo, Stockfish::Search::Skill::LowestElo, Stockfish::Search::Skill::HighestElo);
-        applyStrengthOptions(*engine, true, -1, uciElo);
-        limits.depth = 4 + (clampedElo - 1320) * 14 / (3190 - 1320);
-    } else if (clampedElo <= 500) {
-        applyStrengthOptions(*engine, false, 0, -1);
+    if (useCustomWeakSearch) {
+        // Depth-capped MultiPV evaluation for Beginner (200..759) & Novice (760..1319).
+        // Sampling happens over all ranked legal candidates after the shallow search completes.
         limits.time[Stockfish::WHITE] = 0;
         limits.time[Stockfish::BLACK] = 0;
         limits.inc[Stockfish::WHITE] = 0;
         limits.inc[Stockfish::BLACK] = 0;
-        limits.depth = 1;
+        limits.movetime = 0;
+        limits.depth = (clampedElo <= 1050) ? 1 : 2;
     } else {
-        int skill = std::clamp((clampedElo - 500) * 10 / (1320 - 500), 0, 10);
-        applyStrengthOptions(*engine, false, skill, -1);
-        limits.depth = std::clamp(1 + (clampedElo - 500) / 250, 1, 4);
+        if (isUnlimited) {
+            if (clampedElo > Stockfish::Search::Skill::HighestElo) {
+                limits.time[Stockfish::WHITE] = 120000;
+                limits.time[Stockfish::BLACK] = 120000;
+                limits.inc[Stockfish::WHITE] = 2000;
+                limits.inc[Stockfish::BLACK] = 2000;
+            } else {
+                limits.time[Stockfish::WHITE] = 60000;
+                limits.time[Stockfish::BLACK] = 60000;
+                limits.inc[Stockfish::WHITE] = 1000;
+                limits.inc[Stockfish::BLACK] = 1000;
+            }
+        } else {
+            limits.time[Stockfish::WHITE] = std::max<Stockfish::TimePoint>(100, static_cast<Stockfish::TimePoint>(whiteTimeMs));
+            limits.time[Stockfish::BLACK] = std::max<Stockfish::TimePoint>(100, static_cast<Stockfish::TimePoint>(blackTimeMs));
+        }
+
+        if (maxThinkTimeMs > 0) {
+            Stockfish::TimePoint clampedMax = std::clamp<Stockfish::TimePoint>(
+                static_cast<Stockfish::TimePoint>(maxThinkTimeMs), 50, 60000);
+            limits.time[Stockfish::WHITE] = std::min<Stockfish::TimePoint>(limits.time[Stockfish::WHITE], clampedMax);
+            limits.time[Stockfish::BLACK] = std::min<Stockfish::TimePoint>(limits.time[Stockfish::BLACK], clampedMax);
+            limits.movetime = clampedMax;
+        }
+
+        if (clampedElo > Stockfish::Search::Skill::HighestElo) {
+            applyStrengthOptions(*engine, false, 20, -1);
+            limits.depth = 0;
+        } else {
+            int uciElo = std::clamp(clampedElo, Stockfish::Search::Skill::LowestElo, Stockfish::Search::Skill::HighestElo);
+            applyStrengthOptions(*engine, true, -1, uciElo);
+            limits.depth = 4 + (clampedElo - 1320) * 14 / (3190 - 1320);
+        }
     }
 
     engine->go(limits);
     engine->wait_for_search_finished();
 
     std::string result;
-    {
+    if (useCustomWeakSearch) {
+        std::unordered_map<std::string, WeakCandidate> weakSnapshot;
+        int bestDepth = 0;
+        std::string fallbackBest;
+        {
+            std::lock_guard<std::mutex> stateLock(g_primaryState->mutex);
+            weakSnapshot = std::move(g_primaryState->weakCandidates);
+            bestDepth = g_primaryState->weakBestDepth;
+            fallbackBest = g_primaryState->bestMove;
+            g_primaryState->collectWeakCandidates = false;
+        }
+        result = pickWeakMove(weakSnapshot, bestDepth, clampedElo, fallbackBest);
+    } else {
         std::lock_guard<std::mutex> stateLock(g_primaryState->mutex);
         result = g_primaryState->bestMove;
     }

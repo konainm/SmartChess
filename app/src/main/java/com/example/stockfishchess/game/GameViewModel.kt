@@ -188,7 +188,7 @@ class GameViewModel : ViewModel() {
     ) {
         _gameMode.value = mode
         _playerSide.value = playerColor
-        _engineElo.value = elo.coerceIn(500, 3650)
+        _engineElo.value = EngineStrength.clampElo(elo)
         _allowHints.value = allowHints
         _engineMaxThinkTimeMs.value = engineMaxThinkTimeSeconds?.let { it.coerceIn(1, 60) * 1000L }
         _pieceOrientationIn2P.value = if (mode == GameMode.TWO_PLAYER) {
@@ -646,7 +646,7 @@ class GameViewModel : ViewModel() {
     private fun getPlayerDisplayNames(): Pair<String, String> {
         val mode = _gameMode.value
         val side = _playerSide.value
-        val engineName = "Stockfish 19 (${_engineElo.value})"
+        val engineName = "Stockfish 19 (${EngineStrength.formatCompactLabel(_engineElo.value)})"
         val whiteName = when {
             mode == GameMode.ONE_PLAYER && side == Side.BLACK -> engineName
             mode.isRemoteMultiplayer && side == Side.WHITE -> _localPlayerName.value
@@ -677,7 +677,7 @@ class GameViewModel : ViewModel() {
 
     fun buildDefaultSaveTitle(): String {
         return when (_gameMode.value) {
-            GameMode.ONE_PLAYER -> "vs Stockfish (${_engineElo.value} ELO)"
+            GameMode.ONE_PLAYER -> "vs Stockfish (${EngineStrength.formatCompactLabel(_engineElo.value)})"
             GameMode.TWO_PLAYER -> "Pass & Play"
             GameMode.NEARBY_TWO_PLAYER, GameMode.ONLINE_TWO_PLAYER -> "vs ${_opponentName.value}"
         }
@@ -938,7 +938,7 @@ class GameViewModel : ViewModel() {
         val effectiveMode = if (mode == GameMode.ONE_PLAYER) GameMode.ONE_PLAYER else GameMode.TWO_PLAYER
         _gameMode.value = effectiveMode
         _playerSide.value = playerColor
-        _engineElo.value = elo.coerceIn(500, 3650)
+        _engineElo.value = EngineStrength.clampElo(elo)
         _allowHints.value = true
         _engineMaxThinkTimeMs.value = null
         _pieceOrientationIn2P.value = BoardPieceOrientation.FACE_WHITE
