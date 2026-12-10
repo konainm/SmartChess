@@ -253,6 +253,7 @@ fun GameScreen(
     isEngineLinesTabActive: Boolean = false,
     onEngineLinesTabChange: (Boolean) -> Unit = {},
     onVariationMoveMade: (MoveRecord) -> Unit = {},
+    onVariationNavigated: (targetCursor: Int, previousCursor: Int, record: MoveRecord?) -> Unit = { _, _, _ -> },
     showCpuUsage: Boolean = true,
     preMoveEnabled: Boolean = false,
     boardStyle: com.example.stockfishchess.utils.BoardStyle = com.example.stockfishchess.utils.BoardStyle.GREEN,
@@ -1100,8 +1101,11 @@ fun GameScreen(
                         onNavigate = { target ->
                             selectedSquare = null
                             if (isExploringVariation) {
+                                val prevCursor = viewModel.variationState.value?.cursor ?: 0
                                 viewModel.navigateVariationTo(target)
-                                onNavigationOrUndo()
+                                val nextVar = viewModel.variationState.value
+                                val nextCursor = nextVar?.cursor ?: 0
+                                onVariationNavigated(nextCursor, prevCursor, nextVar?.lastRecord)
                             } else {
                                 val prevIdx = viewModel.currentViewIndex.value
                                 viewModel.navigateToMove(target)
@@ -1203,9 +1207,12 @@ fun GameScreen(
                                 isStreamingMultiPv = isStreamingMultiPv,
                                 onPlayPvFirstMove = handlePlayPvFirstMove,
                                 onNavigateVariation = { targetCursor ->
+                                    val prevCursor = viewModel.variationState.value?.cursor ?: 0
                                     selectedSquare = null
                                     viewModel.navigateVariationTo(targetCursor)
-                                    onNavigationOrUndo()
+                                    val nextVar = viewModel.variationState.value
+                                    val nextCursor = nextVar?.cursor ?: 0
+                                    onVariationNavigated(nextCursor, prevCursor, nextVar?.lastRecord)
                                 },
                                 onExitVariation = {
                                     selectedSquare = null
@@ -1475,8 +1482,11 @@ fun GameScreen(
                         onNavigate = { target ->
                             selectedSquare = null
                             if (isExploringVariation) {
+                                val prevCursor = viewModel.variationState.value?.cursor ?: 0
                                 viewModel.navigateVariationTo(target)
-                                onNavigationOrUndo()
+                                val nextVar = viewModel.variationState.value
+                                val nextCursor = nextVar?.cursor ?: 0
+                                onVariationNavigated(nextCursor, prevCursor, nextVar?.lastRecord)
                             } else {
                                 val prevIdx = viewModel.currentViewIndex.value
                                 viewModel.navigateToMove(target)
@@ -1578,9 +1588,12 @@ fun GameScreen(
                                 isStreamingMultiPv = isStreamingMultiPv,
                                 onPlayPvFirstMove = handlePlayPvFirstMove,
                                 onNavigateVariation = { targetCursor ->
+                                    val prevCursor = viewModel.variationState.value?.cursor ?: 0
                                     selectedSquare = null
                                     viewModel.navigateVariationTo(targetCursor)
-                                    onNavigationOrUndo()
+                                    val nextVar = viewModel.variationState.value
+                                    val nextCursor = nextVar?.cursor ?: 0
+                                    onVariationNavigated(nextCursor, prevCursor, nextVar?.lastRecord)
                                 },
                                 onExitVariation = {
                                     selectedSquare = null
@@ -2263,9 +2276,12 @@ fun GameScreen(
                             showMoveHistoryDialog = false
                         },
                         onNavigateVariation = { targetCursor ->
+                            val prevCursor = viewModel.variationState.value?.cursor ?: 0
                             selectedSquare = null
                             viewModel.navigateVariationTo(targetCursor)
-                            onNavigationOrUndo()
+                            val nextVar = viewModel.variationState.value
+                            val nextCursor = nextVar?.cursor ?: 0
+                            onVariationNavigated(nextCursor, prevCursor, nextVar?.lastRecord)
                         },
                         onExitVariation = {
                             selectedSquare = null

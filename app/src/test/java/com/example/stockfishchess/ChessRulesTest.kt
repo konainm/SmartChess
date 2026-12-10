@@ -1,9 +1,13 @@
 package com.example.stockfishchess
 
+import com.example.stockfishchess.game.PgnFormatter
+import com.example.stockfishchess.utils.ChessSound
 import com.github.bhlangonijr.chesslib.Board
+import com.github.bhlangonijr.chesslib.Piece
 import com.github.bhlangonijr.chesslib.Square
 import com.github.bhlangonijr.chesslib.move.Move
 import com.github.bhlangonijr.chesslib.move.MoveGenerator
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -135,5 +139,59 @@ class ChessRulesTest {
             com.github.bhlangonijr.chesslib.Piece.NONE,
             board.getPiece(Square.E4)
         )
+    }
+
+    @Test
+    fun resolveForMoveHandlesPromotionAndPriorities() {
+        fun recordFor(before: Board, move: Move): Pair<com.example.stockfishchess.game.MoveRecord, Board> {
+            val legal = MoveGenerator.generateLegalMoves(before)
+            val after = before.clone().apply { doMove(move) }
+            return PgnFormatter.formatMove(before, move, legal, after) to after
+        }
+
+        // 1. Quiet pawn promotion -> PROMOTE
+        val (quietRec, quietAfter) = recordFor(
+            Board().apply { loadFromFen("8/4P3/8/8/8/8/6k1/4K3 w - - 0 1") },
+            Move(Square.E7, Square.E8, Piece.WHITE_QUEEN)
+        )
+        assertTrue(quietRec.isPromotion)
+        assertEquals(ChessSound.PROMOTE, ChessSound.resolveForMove(quietRec, quietAfter))
+
+        // 2. Capture + Promotion (dxe8=N) -> PROMOTE (takes priority over CAPTURE)
+        val (capRec, capAfter) = recordFor(
+            Board().apply { loadFromFen("4r3/3P3p/8/8/8/8/6k1/4K3 w - - 0 1") },
+            Move(Square.D7, Square.E8, Piece.WHITE_KNIGHT)
+        )
+        assertTrue(capRec.isPromotion)
+        assertTrue(capRec.isCapture)
+        assertEquals(ChessSound.PROMOTE, ChessSound.resolveForMove(capRec, capAfter))
+
+        // 3. Promotion + Check (a8=Q+) -> PROMOTE (non-mating promotion still plays Rising Rosewood)
+        val (checkRec, checkAfter) = recordFor(
+            Board().apply { loadFromFen("7k/P7/8/8/8/8/8/4K3 w - - 0 1") },
+            Move(Square.A7, Square.A8, Piece.WHITE_QUEEN)
+        )
+        assertTrue(checkRec.isPromotion)
+        assertTrue(checkRec.isCheck)
+        assertFalse(checkRec.isCheckmate)
+        assertEquals(ChessSound.PROMOTE, ChessSound.resolveForMove(checkRec, checkAfter))
+
+        // 4. Promotion delivering Checkmate (a8=Q#) -> CHECKMATE stays highest priority
+        val (mateRec, mateAfter) = recordFor(
+            Board().apply { loadFromFen("7k/P5pp/8/8/8/8/8/4K3 w - - 0 1") },
+            Move(Square.A7, Square.A8, Piece.WHITE_QUEEN)
+        )
+        assertTrue(mateRec.isPromotion)
+        assertTrue(mateRec.isCheckmate)
+        assertEquals(ChessSound.CHECKMATE, ChessSound.resolveForMove(mateRec, mateAfter))
+
+        // 5. Promotion causing Stalemate (a8=N) -> DRAW stays higher priority
+        val (staleRec, staleAfter) = recordFor(
+            Board().apply { loadFromFen("7k/P4K2/6P1/8/8/8/8/8 w - - 0 1") },
+            Move(Square.A7, Square.A8, Piece.WHITE_KNIGHT)
+        )
+        assertTrue(staleRec.isPromotion)
+        assertTrue(staleAfter.isStaleMate)
+        assertEquals(ChessSound.DRAW, ChessSound.resolveForMove(staleRec, staleAfter))
     }
 }

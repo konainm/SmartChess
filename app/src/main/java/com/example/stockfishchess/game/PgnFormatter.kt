@@ -24,7 +24,10 @@ data class MoveRecord(
     val capturedPiece: Piece = Piece.NONE,
     val isCheck: Boolean = false,
     val isCheckmate: Boolean = false
-)
+) {
+    val isPromotion: Boolean
+        get() = move.promotion != Piece.NONE || san.contains('=')
+}
 
 object PgnFormatter {
     fun startsWithBlack(initialFen: String?): Boolean {

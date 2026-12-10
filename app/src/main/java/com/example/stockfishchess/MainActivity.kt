@@ -664,19 +664,7 @@ class MainActivity : ComponentActivity() {
                     record: MoveRecord?,
                     resultingBoard: Board,
                     gameOverMsg: String = ""
-                ): ChessSound = when {
-                    record?.isCheckmate == true ||
-                        resultingBoard.isMated ||
-                        gameOverMsg.startsWith("Checkmate", ignoreCase = true) -> ChessSound.CHECKMATE
-                    resultingBoard.isStaleMate ||
-                        resultingBoard.isDraw ||
-                        gameOverMsg.startsWith("Stalemate", ignoreCase = true) ||
-                        gameOverMsg.startsWith("Draw", ignoreCase = true) -> ChessSound.DRAW
-                    record?.isCheck == true -> ChessSound.CHECK
-                    record != null && record.san.startsWith("O-O") -> ChessSound.CASTLE
-                    record?.isCapture == true -> ChessSound.CAPTURE
-                    else -> ChessSound.MOVE
-                }
+                ): ChessSound = ChessSound.resolveForMove(record, resultingBoard, gameOverMsg)
 
                 fun playBoardMoveHaptic() {
                     val currentBoard = gameViewModel.board.value
@@ -1798,6 +1786,20 @@ class MainActivity : ComponentActivity() {
                                             record.isCheckmate || resultingBoard.isMated -> playCheckmateFeedback()
                                             record.isCheck -> playCheckFeedback()
                                             else -> playMoveFeedback()
+                                        }
+                                    },
+                                    onVariationNavigated = { targetCursor, previousCursor, record ->
+                                        playMoveFeedback()
+                                        if (targetCursor != previousCursor) {
+                                            if (activeHintJob?.isActive == true) {
+                                                cancelForegroundSearch()
+                                            }
+                                            val sound = if (targetCursor == 0 || targetCursor == previousCursor - 1) {
+                                                ChessSound.MOVE
+                                            } else {
+                                                resolveSoundForMove(record, gameViewModel.displayedBoard.value)
+                                            }
+                                            playSound(sound)
                                         }
                                     },
                                     showCpuUsage = showCpuUsage,
