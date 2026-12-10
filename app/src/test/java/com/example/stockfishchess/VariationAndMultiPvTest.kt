@@ -1,9 +1,12 @@
 package com.example.stockfishchess
 
+import com.example.stockfishchess.engine.EngineEvaluation
 import com.example.stockfishchess.engine.LiveMultiPvSnapshot
 import com.example.stockfishchess.game.BoardPieceOrientation
 import com.example.stockfishchess.game.GameMode
 import com.example.stockfishchess.game.GameViewModel
+import com.example.stockfishchess.game.MoveClassification
+import com.example.stockfishchess.game.MoveClassifier
 import com.example.stockfishchess.game.PgnFormatter
 import com.example.stockfishchess.game.SavedGame
 import com.github.bhlangonijr.chesslib.Constants
@@ -163,6 +166,156 @@ class VariationAndMultiPvTest {
             assertTrue(vm.isReplayMode.value)
             assertEquals(6, vm.moveHistory.value.size)
             assertEquals(3, vm.currentViewIndex.value)
+        } finally {
+            testScope.cancel()
+        }
+    }
+
+    @Test
+    fun classifyVariationAwardsBookBestBlunderAndCheckmateBadges() {
+        val saved = SavedGame(
+            id = "var-badge-1",
+            title = "Italian Opening",
+            savedAtMs = 1_765_000_000_000L,
+            mode = GameMode.TWO_PLAYER,
+            playerSide = Side.WHITE,
+            engineElo = 3650,
+            timeMinutes = 0,
+            whiteTimeMs = 0L,
+            blackTimeMs = 0L,
+            initialFen = Constants.startStandardFENPosition,
+            uciMoves = listOf("e2e4", "e7e5", "g1f3", "b8c6", "f1c4", "f8c5"),
+            resultTag = "*",
+            statusSummary = "3 moves",
+            allowHints = true,
+            pieceOrientation = BoardPieceOrientation.FACE_WHITE,
+            whitePlayerName = "White",
+            blackPlayerName = "Black",
+            isImportedPgn = true
+        )
+
+        val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val vm = GameViewModel(testScope)
+            vm.loadSavedGame(saved, replayOnly = true)
+            vm.navigateToMove(3) // After 1. e4 e5 2. Nf3
+
+            // Branch 1: 2... Nf6 (Petroff Defense — valid opening book move even before eval arrives)
+            assertNotNull(vm.playVariationUciMove("g8f6"))
+            val vBookOnly = vm.variationState.value!!
+            val immediateBookResult = MoveClassifier.classifyVariation(
+                initialFen = vm.getAllFens().first(),
+                mainFens = vm.getAllFens(),
+                mainMoves = vm.moveHistory.value,
+                mainClassifications = mapOf(
+                    1 to MoveClassification.BOOK,
+                    2 to MoveClassification.BOOK,
+                    3 to MoveClassification.BOOK
+                ),
+                variation = vBookOnly,
+                evalLookup = { _, _ -> null }
+            )
+            assertEquals(MoveClassification.BOOK, immediateBookResult.classificationsByCursor[1])
+            assertTrue(immediateBookResult.forcedCursors.isEmpty())
+
+            // Branch 2: 3. Nxe5 (Best move matching PV1), then 3... Ke7? (Blunder dropping +450 cp)
+            assertNotNull(vm.playVariationUciMove("f3e5"))
+            assertNotNull(vm.playVariationUciMove("e8e7"))
+            val vChain = vm.variationState.value!!
+            val evalByFen = mapOf(
+                vChain.fens[0] to EngineEvaluation(whiteCentipawns = 30, bestMoveUci = "b8c6", secondWhiteCentipawns = 35),
+                vChain.fens[1] to EngineEvaluation(whiteCentipawns = 35, bestMoveUci = "f3e5", secondWhiteCentipawns = 15),
+                vChain.fens[2] to EngineEvaluation(whiteCentipawns = 35, bestMoveUci = "d7d6", secondWhiteCentipawns = 100),
+                vChain.fens[3] to EngineEvaluation(whiteCentipawns = 480, bestMoveUci = "d2d4", secondWhiteCentipawns = 410)
+            )
+            val chainResult = MoveClassifier.classifyVariation(
+                initialFen = vm.getAllFens().first(),
+                mainFens = vm.getAllFens(),
+                mainMoves = vm.moveHistory.value,
+                mainClassifications = mapOf(
+                    1 to MoveClassification.BOOK,
+                    2 to MoveClassification.BOOK,
+                    3 to MoveClassification.BOOK
+                ),
+                variation = vChain,
+                evalLookup = { _, fen -> evalByFen[fen] }
+            )
+            assertEquals(MoveClassification.BOOK, chainResult.classificationsByCursor[1])
+            // 3. Nxe5 is also continuously in ECO theory (Petroff Defense) -> BOOK
+            assertEquals(MoveClassification.BOOK, chainResult.classificationsByCursor[2])
+            // 3... Ke7 leaves book and drops ~450 cp -> BLUNDER
+            assertEquals(MoveClassification.BLUNDER, chainResult.classificationsByCursor[3])
+        } finally {
+            testScope.cancel()
+        }
+    }
+
+    @Test
+    fun classifyVariationDetectsForcedMoveAndTerminalCheckmateWithoutAfterEval() {
+        // Black Kh8 with pawns g7/h7 and rook b7: 1. Ra8+ forces sole legal move 1... Rb8, then 2. Rxb8#
+        val forcedStartFen = "7k/1r4pp/8/8/8/8/6PP/R6K w - - 0 1"
+        val saved = SavedGame(
+            id = "var-forced-mate",
+            title = "Back Rank Forced Mate",
+            savedAtMs = 1_765_000_000_000L,
+            mode = GameMode.TWO_PLAYER,
+            playerSide = Side.WHITE,
+            engineElo = 3650,
+            timeMinutes = 0,
+            whiteTimeMs = 0L,
+            blackTimeMs = 0L,
+            initialFen = forcedStartFen,
+            uciMoves = emptyList(),
+            resultTag = "*",
+            statusSummary = "0 moves",
+            allowHints = true,
+            pieceOrientation = BoardPieceOrientation.FACE_WHITE,
+            whitePlayerName = "White",
+            blackPlayerName = "Black",
+            isImportedPgn = true
+        )
+
+        val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val vm = GameViewModel(testScope)
+            vm.loadSavedGame(saved, replayOnly = true)
+
+            // 1. Ra8+ (cursor 1), 1... Rb8 (cursor 2 — ONLY legal move!), 2. Rxb8# (cursor 3 — terminal checkmate!)
+            assertNotNull(vm.playVariationUciMove("a1a8"))
+            assertNotNull(vm.playVariationUciMove("b7b8"))
+            assertNotNull(vm.playVariationUciMove("a8b8"))
+
+            val variation = vm.variationState.value!!
+            // Deliberately omit eval for terminal fen[3] (checkmate) to verify synthetic terminal eval works
+            val evalByFen = mapOf(
+                variation.fens[0] to EngineEvaluation(mateInMovesForWhite = 2, bestMoveUci = "a1a8", secondWhiteCentipawns = 0),
+                variation.fens[1] to EngineEvaluation(mateInMovesForWhite = 1, bestMoveUci = "b7b8"),
+                variation.fens[2] to EngineEvaluation(mateInMovesForWhite = 1, bestMoveUci = "a8b8", secondWhiteCentipawns = -500)
+            )
+            val result = MoveClassifier.classifyVariation(
+                initialFen = forcedStartFen,
+                mainFens = vm.getAllFens(),
+                mainMoves = vm.moveHistory.value,
+                mainClassifications = emptyMap(),
+                variation = variation,
+                evalLookup = { _, fen -> evalByFen[fen] }
+            )
+
+            // 1. Ra8+ is the only winning move (Mate in 2 vs 0.00 second line) -> GREAT
+            assertEquals(MoveClassification.GREAT, result.classificationsByCursor[1])
+            assertFalse(1 in result.forcedCursors)
+
+            // 1... Rb8 is the sole legal reply -> flagged in forcedCursors AND classified BEST
+            assertTrue(2 in result.forcedCursors)
+            assertEquals(MoveClassification.BEST, result.classificationsByCursor[2])
+
+            // 2. Rxb8# delivers checkmate with no evalLookup entry for fens[3] -> classified GREAT/BEST (never null!)
+            assertNotNull(result.classificationsByCursor[3])
+            assertTrue(
+                result.classificationsByCursor[3] == MoveClassification.GREAT ||
+                    result.classificationsByCursor[3] == MoveClassification.BEST
+            )
+            assertFalse(3 in result.forcedCursors)
         } finally {
             testScope.cancel()
         }

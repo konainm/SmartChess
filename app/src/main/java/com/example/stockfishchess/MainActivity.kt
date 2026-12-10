@@ -32,6 +32,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -61,6 +62,7 @@ import com.example.stockfishchess.game.MoveRecord
 import com.example.stockfishchess.game.OpeningBook
 import com.example.stockfishchess.game.SavedGame
 import com.example.stockfishchess.game.SavedGamesRepository
+import com.example.stockfishchess.game.VariationClassificationResult
 import com.example.stockfishchess.nearby.NearbyConnectionManager
 import com.example.stockfishchess.nearby.NearbyConnectionState
 import com.example.stockfishchess.nearby.NearbyMessage
@@ -1361,11 +1363,11 @@ class MainActivity : ComponentActivity() {
                                     val b = gameViewModel.displayedBoard.value
                                     b.isMated || b.isStaleMate || b.isDraw
                                 }
-                                val wantLiveMultiPv = isReplayMode &&
-                                    variationState != null &&
+                                val variationBadgeMinDepth = 12
+                                val wantVariationAnalysis = isInVariation &&
                                     !isRunningGameAnalysis &&
-                                    !isEngineThinking &&
-                                    !isDisplayedTerminal
+                                    !isEngineThinking
+                                val wantLiveMultiPv = wantVariationAnalysis && !isDisplayedTerminal
 
                                 val activeLiveEval = liveMultiPvSnapshot
                                     ?.takeIf { it.fen == displayedBoardFen }
@@ -1397,60 +1399,195 @@ class MainActivity : ComponentActivity() {
                                     null
                                 }
 
-                                // Real-time multi-core MultiPV=3 stream when the Lines tab is open
-                                // or while exploring a what-if variation in Game Review.
+                                // Real-time multi-core MultiPV=3 stream + missing-predecessor eval
+                                // backfill while exploring a what-if variation in Game Review.
                                 LaunchedEffect(
+                                    wantVariationAnalysis,
                                     wantLiveMultiPv,
                                     displayedBoardFen,
                                     variationState?.anchorPly,
                                     variationState?.cursor,
+                                    variationState?.fens,
                                     isEngineThinking,
                                     isRunningGameAnalysis
                                 ) {
-                                    if (!wantLiveMultiPv) {
+                                    if (!wantVariationAnalysis) {
                                         isStreamingMultiPv = false
                                         return@LaunchedEffect
                                     }
-                                    val cached = liveMultiPvCache[displayedBoardFen]
-                                    if (cached != null) {
-                                        liveMultiPvSnapshot = cached
-                                        if (cached.isFinal) {
-                                            isStreamingMultiPv = false
-                                            return@LaunchedEffect
-                                        }
-                                    } else {
-                                        liveMultiPvSnapshot = null
+                                    val activeVar = variationState ?: run {
+                                        isStreamingMultiPv = false
+                                        return@LaunchedEffect
                                     }
-                                    val (startFen, historyUcis) = gameViewModel.getDisplayedPositionHistory()
-                                    isStreamingMultiPv = true
-                                    try {
-                                        stockfishEngine.streamMultiPv(
-                                            fen = displayedBoardFen,
+                                    val cachedDisplayed = if (wantLiveMultiPv) liveMultiPvCache[displayedBoardFen] else null
+                                    liveMultiPvSnapshot = cachedDisplayed
+
+                                    val startFen = currentInitialFen
+                                    val mainPrefixUcis = currentUciMoves.take(
+                                        activeVar.anchorPly.coerceIn(0, currentUciMoves.size)
+                                    )
+
+                                    fun hasCachedEvalForVarIndex(varIdx: Int): Boolean {
+                                        val fen = activeVar.fens.getOrNull(varIdx) ?: return true
+                                        if (varIdx == 0 && activeCompletedAnalysis?.evalByPly?.getOrNull(activeVar.anchorPly) != null) {
+                                            return true
+                                        }
+                                        if (fen in sharedEvalCache) return true
+                                        val cachedPv = liveMultiPvCache[fen]
+                                        return cachedPv != null && (cachedPv.depth >= variationBadgeMinDepth || cachedPv.isFinal)
+                                    }
+
+                                    suspend fun ensureEvalForVarIndex(varIdx: Int): Boolean {
+                                        if (hasCachedEvalForVarIndex(varIdx)) return true
+                                        val fen = activeVar.fens.getOrNull(varIdx) ?: return true
+                                        val isTerminal = withContext(Dispatchers.Default) {
+                                            runCatching {
+                                                val b = Board().apply { loadFromFen(fen) }
+                                                b.isMated || b.isStaleMate || b.isDraw
+                                            }.getOrDefault(false)
+                                        }
+                                        if (isTerminal) return true
+                                        val varUcis = activeVar.moves.take(varIdx).map { NearbyProtocol.toUci(it) }
+                                        val eval = stockfishEngine.evaluatePosition(
+                                            fen = fen,
                                             startFen = startFen,
-                                            uciMovesUpToPosition = historyUcis,
-                                            multiPv = 3,
-                                            maxDepth = 22,
-                                            maxNodes = 6_000_000L
-                                        ).collect { snapshot ->
-                                            if (gameViewModel.displayedBoardFen.value == snapshot.fen) {
-                                                liveMultiPvSnapshot = snapshot
-                                            }
-                                            if (snapshot.isFinal) {
-                                                val updated = if (liveMultiPvCache.size >= 128) {
-                                                    liveMultiPvCache.entries.drop(1).associate { it.key to it.value } +
-                                                        (snapshot.fen to snapshot)
-                                                } else {
-                                                    liveMultiPvCache + (snapshot.fen to snapshot)
+                                            uciMovesUpToPosition = mainPrefixUcis + varUcis,
+                                            maxDepth = 16,
+                                            maxNodes = 350_000L,
+                                            hashMB = 32,
+                                            clearHashBefore = true
+                                        )
+                                        if (eval != null) {
+                                            sharedEvalCache = sharedEvalCache + (fen to eval)
+                                            return true
+                                        }
+                                        return false
+                                    }
+
+                                    try {
+                                        // 1. Guarantee the immediate predecessor has an eval so the current
+                                        //    variation move badge appears as soon as the live stream stabilizes
+                                        //    (or immediately for terminal checkmate/stalemate variation moves).
+                                        if (activeVar.cursor > 0 && !hasCachedEvalForVarIndex(activeVar.cursor - 1)) {
+                                            isStreamingMultiPv = wantLiveMultiPv
+                                            ensureEvalForVarIndex(activeVar.cursor - 1)
+                                        }
+
+                                        // 2. Stream live Top-3 MultiPV lines for the displayed variation position.
+                                        if (wantLiveMultiPv && (cachedDisplayed == null || !cachedDisplayed.isFinal)) {
+                                            val (_, historyUcis) = gameViewModel.getDisplayedPositionHistory()
+                                            isStreamingMultiPv = true
+                                            stockfishEngine.streamMultiPv(
+                                                fen = displayedBoardFen,
+                                                startFen = startFen,
+                                                uciMovesUpToPosition = historyUcis,
+                                                multiPv = 3,
+                                                maxDepth = 22,
+                                                maxNodes = 6_000_000L
+                                            ).collect { snapshot ->
+                                                if (gameViewModel.displayedBoardFen.value == snapshot.fen) {
+                                                    val currentSnap = liveMultiPvSnapshot
+                                                    if (currentSnap == null ||
+                                                        currentSnap.fen != snapshot.fen ||
+                                                        snapshot.depth >= currentSnap.depth ||
+                                                        snapshot.isFinal
+                                                    ) {
+                                                        liveMultiPvSnapshot = snapshot
+                                                    }
                                                 }
-                                                liveMultiPvCache = updated
+                                                if (snapshot.depth >= variationBadgeMinDepth || snapshot.isFinal) {
+                                                    val existing = liveMultiPvCache[snapshot.fen]
+                                                    if (existing == null ||
+                                                        snapshot.depth > existing.depth ||
+                                                        (snapshot.isFinal && !existing.isFinal)
+                                                    ) {
+                                                        val updated = if (liveMultiPvCache.size >= 128 && snapshot.fen !in liveMultiPvCache) {
+                                                            liveMultiPvCache.entries.drop(1).associate { it.key to it.value } +
+                                                                (snapshot.fen to snapshot)
+                                                        } else {
+                                                            liveMultiPvCache + (snapshot.fen to snapshot)
+                                                        }
+                                                        liveMultiPvCache = updated
+                                                    }
+                                                }
                                             }
                                         }
+                                        isStreamingMultiPv = false
+
+                                        // 3. Backfill any skipped variation plies (e.g. rapid multi-move clicks)
+                                        //    so every What-if chip receives its move classification badge.
+                                        for (idx in 0..activeVar.moves.size) {
+                                            if (idx == activeVar.cursor && wantLiveMultiPv) continue
+                                            if (!hasCachedEvalForVarIndex(idx)) {
+                                                if (!ensureEvalForVarIndex(idx)) break
+                                            }
+                                        }
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        if (activeForegroundEngineRequests.get() == 0 &&
+                                            !latestEngineThinking &&
+                                            !latestRunningGameAnalysis
+                                        ) {
+                                            stockfishEngine.stop()
+                                        }
+                                        throw e
                                     } finally {
                                         isStreamingMultiPv = false
                                     }
                                 }
 
-                                LaunchedEffect(isAnalysisActive, moveHistory, isEngineThinking, isRunningGameAnalysis, completedAnalysisResult, wantLiveMultiPv) {
+                                val variationLiveBadgeSnapshot = liveMultiPvSnapshot?.takeIf {
+                                    it.fen == displayedBoardFen && (it.depth >= variationBadgeMinDepth || it.isFinal)
+                                }
+                                val variationClassificationResult by produceState(
+                                    initialValue = VariationClassificationResult(emptyMap(), emptySet()),
+                                    isInVariation,
+                                    variationState,
+                                    variationLiveBadgeSnapshot,
+                                    liveMultiPvCache,
+                                    sharedEvalCache,
+                                    activeCompletedAnalysis,
+                                    moveClassifications
+                                ) {
+                                    val activeVar = if (isInVariation) variationState else null
+                                    if (activeVar == null) {
+                                        value = VariationClassificationResult(emptyMap(), emptySet())
+                                        return@produceState
+                                    }
+                                    val fensSnapshot = gameViewModel.getAllFens()
+                                    val movesSnapshot = moveHistory.toList()
+                                    val mainClassSnapshot = moveClassifications
+                                    val completedSnapshot = activeCompletedAnalysis
+                                    val sharedSnapshot = sharedEvalCache
+                                    val pvCacheSnapshot = liveMultiPvCache
+                                    val liveSnap = variationLiveBadgeSnapshot
+
+                                    value = withContext(Dispatchers.Default) {
+                                        MoveClassifier.classifyVariation(
+                                            initialFen = fensSnapshot.firstOrNull(),
+                                            mainFens = fensSnapshot,
+                                            mainMoves = movesSnapshot,
+                                            mainClassifications = mainClassSnapshot,
+                                            variation = activeVar,
+                                            evalLookup = { globalPly, fen ->
+                                                if (globalPly <= activeVar.anchorPly) {
+                                                    completedSnapshot?.evalByPly?.getOrNull(globalPly)
+                                                        ?: sharedSnapshot[fen]
+                                                        ?: pvCacheSnapshot[fen]
+                                                            ?.takeIf { it.depth >= variationBadgeMinDepth || it.isFinal }
+                                                            ?.toPrimaryEvaluation()
+                                                } else {
+                                                    liveSnap?.takeIf { it.fen == fen }?.toPrimaryEvaluation()
+                                                        ?: pvCacheSnapshot[fen]
+                                                            ?.takeIf { it.depth >= variationBadgeMinDepth || it.isFinal }
+                                                            ?.toPrimaryEvaluation()
+                                                        ?: sharedSnapshot[fen]
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+
+                                LaunchedEffect(isAnalysisActive, moveHistory, isEngineThinking, isRunningGameAnalysis, completedAnalysisResult, isInVariation) {
                                     if (!isAnalysisActive || isRunningGameAnalysis) {
                                         if (!isAnalysisActive) {
                                             moveClassifications = emptyMap()
@@ -1583,7 +1720,7 @@ class MainActivity : ComponentActivity() {
                                     // 2. Priority-driven Stockfish analysis loop (viewed position first, then full game)
                                     // Pause background evaluation while Stockfish is calculating a live move, hint,
                                     // or streaming live MultiPV=3 lines.
-                                    if (isEngineThinking || wantLiveMultiPv) {
+                                    if (isEngineThinking || isInVariation) {
                                         isEvaluatingReplay = false
                                         return@LaunchedEffect
                                     }
@@ -1647,6 +1784,8 @@ class MainActivity : ComponentActivity() {
                                     isEvaluatingReplay = (isEvaluatingReplay || isStreamingMultiPv) && replayEvaluation == null,
                                     moveClassifications = moveClassifications,
                                     forcedPlies = forcedPlies,
+                                    variationClassifications = variationClassificationResult.classificationsByCursor,
+                                    variationForcedCursors = variationClassificationResult.forcedCursors,
                                     hasCompletedAnalysis = hasCompletedAnalysis,
                                     liveMultiPvSnapshot = liveMultiPvSnapshot,
                                     isStreamingMultiPv = isStreamingMultiPv,

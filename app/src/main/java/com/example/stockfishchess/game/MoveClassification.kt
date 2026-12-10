@@ -661,4 +661,130 @@ object MoveClassifier {
         PieceType.KING -> 100
         else -> 0
     }
+
+    /**
+     * Classifies every move in an exploratory Game Review [variation] (cursors `1..variation.moves.size`)
+     * using the exact same opening-book, forced-move, terminal-position, and MultiPV classification rules
+     * as Play This Position and Game Review.
+     *
+     * [evalLookup] receives `(globalPly, fen)` where `globalPly = 0` is the game start and
+     * `globalPly = variation.anchorPly + cursor` for variation cursor `cursor` (`0` = anchor position).
+     */
+    fun classifyVariation(
+        initialFen: String?,
+        mainFens: List<String>,
+        mainMoves: List<Move>,
+        mainClassifications: Map<Int, MoveClassification>,
+        variation: VariationState,
+        evalLookup: (globalPly: Int, fen: String) -> EngineEvaluation?,
+        config: ClassifierConfig = defaultConfig
+    ): VariationClassificationResult {
+        if (variation.moves.isEmpty() || variation.fens.size < variation.moves.size + 1) {
+            return VariationClassificationResult(emptyMap(), emptySet())
+        }
+
+        val safeAnchor = variation.anchorPly.coerceIn(0, mainMoves.size)
+        val prefixFens = mainFens.take(safeAnchor)
+        val bookPlyLimit = if (prefixFens.size == safeAnchor) {
+            OpeningBook.computeBookPlyLimit(initialFen, prefixFens + variation.fens)
+        } else {
+            0
+        }
+
+        val mainPrefixUcis = mainMoves.take(safeAnchor).map { NearbyProtocol.toUci(it) }
+        val variationUcis = variation.moves.map { NearbyProtocol.toUci(it) }
+        val allUcis = mainPrefixUcis + variationUcis
+
+        val variationBoards = arrayOfNulls<Board>(variation.fens.size)
+        fun varBoardAt(index: Int): Board? {
+            if (index !in variation.fens.indices) return null
+            variationBoards[index]?.let { return it }
+            val loaded = runCatching { Board().apply { loadFromFen(variation.fens[index]) } }.getOrNull()
+            variationBoards[index] = loaded
+            return loaded
+        }
+
+        fun resolveVariationEval(varIdx: Int): EngineEvaluation? {
+            val fen = variation.fens.getOrNull(varIdx) ?: return null
+            val globalPly = safeAnchor + varIdx
+            evalLookup(globalPly, fen)?.let { return it }
+            val board = varBoardAt(varIdx) ?: return null
+            return when {
+                board.isMated -> EngineEvaluation(
+                    isTerminalWhiteWin = board.sideToMove == Side.BLACK,
+                    isTerminalBlackWin = board.sideToMove == Side.WHITE
+                )
+                board.isStaleMate || board.isDraw -> EngineEvaluation(whiteCentipawns = 0)
+                else -> null
+            }
+        }
+
+        val classifications = LinkedHashMap<Int, MoveClassification>(variation.moves.size)
+        val forcedCursors = LinkedHashSet<Int>()
+
+        for (cursor in 1..variation.moves.size) {
+            val globalPly = safeAnchor + cursor
+            val boardBefore = varBoardAt(cursor - 1) ?: continue
+            val boardAfter = varBoardAt(cursor) ?: continue
+
+            if (isForcedMove(boardBefore)) {
+                forcedCursors.add(cursor)
+            }
+
+            val isBook = globalPly <= bookPlyLimit
+            val evalBefore = resolveVariationEval(cursor - 1)
+            val evalAfter = resolveVariationEval(cursor)
+            if (evalBefore == null || evalAfter == null) {
+                if (isBook && !boardAfter.isMated) {
+                    classifications[cursor] = MoveClassification.BOOK
+                }
+                continue
+            }
+
+            val evalTwoPliesAgo = when {
+                cursor >= 2 -> resolveVariationEval(cursor - 2)
+                safeAnchor >= 1 -> mainFens.getOrNull(safeAnchor - 1)?.let { evalLookup(safeAnchor - 1, it) }
+                else -> null
+            }
+            val previousMove = when {
+                cursor >= 2 -> variation.moves[cursor - 2]
+                safeAnchor >= 1 -> mainMoves.getOrNull(safeAnchor - 1)
+                else -> null
+            }
+            val previousClassification = when {
+                cursor >= 2 -> classifications[cursor - 1]
+                safeAnchor >= 1 -> mainClassifications[safeAnchor]
+                else -> null
+            }
+
+            val classification = classify(
+                plyIndex = globalPly,
+                initialFen = initialFen,
+                uciMovesUpToPly = allUcis.take(globalPly),
+                boardBefore = boardBefore,
+                boardAfter = boardAfter,
+                move = variation.moves[cursor - 1],
+                evalBefore = evalBefore,
+                evalAfter = evalAfter,
+                evalTwoPliesAgo = evalTwoPliesAgo,
+                isBookMoveOverride = isBook,
+                previousMove = previousMove,
+                previousClassification = previousClassification,
+                config = config
+            )
+            if (classification != null) {
+                classifications[cursor] = classification
+            }
+        }
+
+        return VariationClassificationResult(
+            classificationsByCursor = classifications,
+            forcedCursors = forcedCursors
+        )
+    }
 }
+
+data class VariationClassificationResult(
+    val classificationsByCursor: Map<Int, MoveClassification>,
+    val forcedCursors: Set<Int>
+)

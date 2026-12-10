@@ -245,6 +245,8 @@ fun GameScreen(
     isEvaluatingReplay: Boolean = false,
     moveClassifications: Map<Int, MoveClassification> = emptyMap(),
     forcedPlies: Set<Int> = emptySet(),
+    variationClassifications: Map<Int, MoveClassification> = emptyMap(),
+    variationForcedCursors: Set<Int> = emptySet(),
     hasCompletedAnalysis: Boolean = false,
     liveMultiPvSnapshot: LiveMultiPvSnapshot? = null,
     isStreamingMultiPv: Boolean = false,
@@ -612,12 +614,17 @@ fun GameScreen(
         }
     }
 
-    val currentMoveClassification = if (showLiveAnalysis && !isExploringVariation && currentViewIndex > 0) {
-        moveClassifications[currentViewIndex]
-    } else {
-        null
+    val currentMoveClassification = when {
+        !showLiveAnalysis -> null
+        isExploringVariation -> variationState?.cursor?.takeIf { it > 0 }?.let { variationClassifications[it] }
+        currentViewIndex > 0 -> moveClassifications[currentViewIndex]
+        else -> null
     }
-    val isCurrentMoveForced = showLiveAnalysis && !isExploringVariation && currentViewIndex > 0 && currentViewIndex in forcedPlies
+    val isCurrentMoveForced = when {
+        !showLiveAnalysis -> false
+        isExploringVariation -> variationState?.cursor?.let { it > 0 && it in variationForcedCursors } == true
+        else -> currentViewIndex > 0 && currentViewIndex in forcedPlies
+    }
 
     val currentOpeningName by produceState<String?>(
         initialValue = null,
@@ -1187,6 +1194,8 @@ fun GameScreen(
                                     onEngineLinesTabChange(linesActive)
                                 },
                                 variationState = variationState,
+                                variationClassifications = if (showLiveAnalysis) variationClassifications else emptyMap(),
+                                variationForcedCursors = if (showLiveAnalysis) variationForcedCursors else emptySet(),
                                 displayedBoardFen = displayedBoardFen,
                                 isDisplayedTerminal = isDisplayedPositionTerminal,
                                 terminalStatusText = terminalDisplayedStatus,
@@ -1560,6 +1569,8 @@ fun GameScreen(
                                     onEngineLinesTabChange(linesActive)
                                 },
                                 variationState = variationState,
+                                variationClassifications = if (showLiveAnalysis) variationClassifications else emptyMap(),
+                                variationForcedCursors = if (showLiveAnalysis) variationForcedCursors else emptySet(),
                                 displayedBoardFen = displayedBoardFen,
                                 isDisplayedTerminal = isDisplayedPositionTerminal,
                                 terminalStatusText = terminalDisplayedStatus,
@@ -2240,6 +2251,8 @@ fun GameScreen(
                             onEngineLinesTabChange(linesActive)
                         },
                         variationState = variationState,
+                        variationClassifications = if (showLiveAnalysis) variationClassifications else emptyMap(),
+                        variationForcedCursors = if (showLiveAnalysis) variationForcedCursors else emptySet(),
                         displayedBoardFen = displayedBoardFen,
                         isDisplayedTerminal = isDisplayedPositionTerminal,
                         terminalStatusText = terminalDisplayedStatus,

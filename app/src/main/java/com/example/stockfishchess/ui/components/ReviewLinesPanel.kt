@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.stockfishchess.engine.LiveMultiPvSnapshot
 import com.example.stockfishchess.engine.LivePvLine
+import com.example.stockfishchess.game.MoveClassification
 import com.example.stockfishchess.game.PgnFormatter
 import com.example.stockfishchess.game.VariationState
 import com.example.stockfishchess.ui.theme.LocalAppColors
@@ -131,6 +132,8 @@ fun ReviewBottomCard(
     isLinesTabActive: Boolean,
     onTabChange: (Boolean) -> Unit,
     variationState: VariationState?,
+    variationClassifications: Map<Int, MoveClassification> = emptyMap(),
+    variationForcedCursors: Set<Int> = emptySet(),
     displayedBoardFen: String,
     isDisplayedTerminal: Boolean,
     terminalStatusText: String?,
@@ -229,6 +232,8 @@ fun ReviewBottomCard(
                 } else {
                     EngineLinesTabContent(
                         variationState = variationState,
+                        variationClassifications = variationClassifications,
+                        variationForcedCursors = variationForcedCursors,
                         displayedBoardFen = displayedBoardFen,
                         isDisplayedTerminal = isDisplayedTerminal,
                         terminalStatusText = terminalStatusText,
@@ -281,6 +286,8 @@ private fun ReviewTabPill(
 @Composable
 private fun EngineLinesTabContent(
     variationState: VariationState?,
+    variationClassifications: Map<Int, MoveClassification>,
+    variationForcedCursors: Set<Int>,
     displayedBoardFen: String,
     isDisplayedTerminal: Boolean,
     terminalStatusText: String?,
@@ -315,6 +322,8 @@ private fun EngineLinesTabContent(
         if (variationState != null && variationState.records.isNotEmpty()) {
             VariationBreadcrumbRow(
                 variationState = variationState,
+                variationClassifications = variationClassifications,
+                variationForcedCursors = variationForcedCursors,
                 onNavigateVariation = onNavigateVariation
             )
             Spacer(modifier = Modifier.height(6.dp))
@@ -389,6 +398,8 @@ private fun EngineLinesTabContent(
 @Composable
 private fun VariationBreadcrumbRow(
     variationState: VariationState,
+    variationClassifications: Map<Int, MoveClassification>,
+    variationForcedCursors: Set<Int>,
     onNavigateVariation: (cursor: Int) -> Unit
 ) {
     val colors = LocalAppColors.current
@@ -414,8 +425,15 @@ private fun VariationBreadcrumbRow(
         }
     }
 
-    LaunchedEffect(variationState.cursor, moveLabels.size) {
-        scrollState.animateScrollTo(scrollState.maxValue)
+    LaunchedEffect(
+        variationState.cursor,
+        moveLabels.size,
+        variationClassifications.size,
+        variationForcedCursors.size
+    ) {
+        if (variationState.cursor == moveLabels.size) {
+            scrollState.animateScrollTo(scrollState.maxValue)
+        }
     }
 
     Row(
@@ -435,6 +453,8 @@ private fun VariationBreadcrumbRow(
         moveLabels.forEachIndexed { idx, label ->
             val targetCursor = idx + 1
             val isActive = variationState.cursor == targetCursor
+            val isForced = targetCursor in variationForcedCursors
+            val classification = variationClassifications[targetCursor]
             Surface(
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
@@ -446,14 +466,27 @@ private fun VariationBreadcrumbRow(
                     color = if (isActive) colors.accent.copy(alpha = 0.6f) else Color.Transparent
                 )
             ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
-                    color = if (isActive) colors.textPrimary else colors.textSecondary,
-                    maxLines = 1,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                        color = if (isActive) colors.textPrimary else colors.textSecondary,
+                        maxLines = 1
+                    )
+                    if (isForced) {
+                        ForcedMoveBadge(size = 15.dp)
+                    } else if (classification != null) {
+                        MoveClassificationBadge(
+                            classification = classification,
+                            size = 15.dp
+                        )
+                    }
+                }
             }
         }
     }
