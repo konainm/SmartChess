@@ -1,5 +1,6 @@
 package com.example.stockfishchess.game
 
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.stockfishchess.BuildConfig
@@ -10,6 +11,7 @@ import com.github.bhlangonijr.chesslib.Side
 import com.github.bhlangonijr.chesslib.Square
 import com.github.bhlangonijr.chesslib.move.Move
 import com.github.bhlangonijr.chesslib.move.MoveGenerator
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,7 +30,28 @@ enum class BoardPieceOrientation(val label: String, val subtitle: String) {
     FACE_BLACK("Face Black", "All face Black")
 }
 
-class GameViewModel : ViewModel() {
+@Immutable
+data class VariationState(
+    val anchorPly: Int,
+    val moves: List<Move>,
+    val records: List<MoveRecord>,
+    val fens: List<String>,
+    val cursor: Int
+) {
+    val currentFen: String get() = fens[cursor]
+    val lastMove: Move? get() = if (cursor > 0) moves[cursor - 1] else null
+    val lastRecord: MoveRecord? get() = if (cursor > 0) records[cursor - 1] else null
+    val canStepBack: Boolean get() = cursor > 0
+    val canStepForward: Boolean get() = cursor < moves.size
+}
+
+class GameViewModel internal constructor(
+    scopeOverride: CoroutineScope?
+) : ViewModel() {
+    constructor() : this(null)
+
+    private val effectiveScope: CoroutineScope = scopeOverride ?: viewModelScope
+
     private val _board = MutableStateFlow(Board())
     val board: StateFlow<Board> = _board.asStateFlow()
 
@@ -78,7 +101,7 @@ class GameViewModel : ViewModel() {
     private var cachedTargetsFen: String? = null
     private var cachedLegalTargetsBySquare: Map<Square, Set<Square>> = emptyMap()
 
-    val timerManager = TimerManager(viewModelScope)
+    val timerManager = TimerManager(effectiveScope)
 
     private val _isGameOver = MutableStateFlow(false)
     val isGameOver: StateFlow<Boolean> = _isGameOver.asStateFlow()
@@ -132,6 +155,15 @@ class GameViewModel : ViewModel() {
     private val _isReplayMode = MutableStateFlow(false)
     val isReplayMode: StateFlow<Boolean> = _isReplayMode.asStateFlow()
 
+    // Non-destructive "what-if" variation exploration inside Game Review (isReplayMode)
+    private var variationAnchorPly: Int = -1
+    private val variationMoves = mutableListOf<Move>()
+    private val variationRecords = mutableListOf<MoveRecord>()
+    private val variationFens = mutableListOf<String>()
+    private var variationCursor: Int = 0
+    private val _variationState = MutableStateFlow<VariationState?>(null)
+    val variationState: StateFlow<VariationState?> = _variationState.asStateFlow()
+
     private val _canResumeFromReplay = MutableStateFlow(false)
     val canResumeFromReplay: StateFlow<Boolean> = _canResumeFromReplay.asStateFlow()
 
@@ -152,7 +184,7 @@ class GameViewModel : ViewModel() {
     private var lastLoadedSavedGame: SavedGame? = null
 
     init {
-        viewModelScope.launch {
+        effectiveScope.launch {
             timerManager.isGameOver.collect { timeout ->
                 if (timeout) {
                     _isGameOver.value = true
@@ -206,6 +238,7 @@ class GameViewModel : ViewModel() {
         _nearbyNotice.value = null
         _disconnectAlertReason.value = null
         _isReplayMode.value = false
+        clearVariationInternal()
         _canResumeFromReplay.value = false
         _isImportedPgnReplay.value = false
         _isPlayPositionSession.value = false
@@ -924,16 +957,27 @@ class GameViewModel : ViewModel() {
         elo: Int = 3650
     ): Boolean {
         if (!_isReplayMode.value) return false
+        val activeVariation = _variationState.value
         val safeViewIdx = _currentViewIndex.value.coerceIn(0, moves.size)
-        val targetFen = fens.getOrNull(safeViewIdx) ?: return false
+        val anchorPly = activeVariation?.anchorPly?.coerceIn(0, moves.size) ?: safeViewIdx
+        val targetFen = activeVariation?.currentFen ?: fens.getOrNull(safeViewIdx) ?: return false
         val targetBoard = Board().apply { runCatching { loadFromFen(targetFen) } }
         if (targetBoard.isMated || targetBoard.isStaleMate || targetBoard.isDraw) return false
 
-        if (safeViewIdx < moves.size) {
-            moves.subList(safeViewIdx, moves.size).clear()
-            moveRecordList.subList(safeViewIdx, moveRecordList.size).clear()
-            fens.subList(safeViewIdx + 1, fens.size).clear()
+        if (anchorPly < moves.size) {
+            moves.subList(anchorPly, moves.size).clear()
+            moveRecordList.subList(anchorPly, moveRecordList.size).clear()
+            fens.subList(anchorPly + 1, fens.size).clear()
         }
+        if (activeVariation != null && activeVariation.cursor > 0) {
+            val varCount = activeVariation.cursor.coerceAtMost(activeVariation.moves.size)
+            for (i in 0 until varCount) {
+                moves.add(activeVariation.moves[i])
+                moveRecordList.add(activeVariation.records[i])
+                fens.add(activeVariation.fens[i + 1])
+            }
+        }
+        clearVariationInternal()
 
         val effectiveMode = if (mode == GameMode.ONE_PLAYER) GameMode.ONE_PLAYER else GameMode.TWO_PLAYER
         _gameMode.value = effectiveMode
@@ -962,7 +1006,7 @@ class GameViewModel : ViewModel() {
         _canResumeFromReplay.value = false
         _isImportedPgnReplay.value = false
         _isPlayPositionSession.value = true
-        playPositionReturnPly = safeViewIdx
+        playPositionReturnPly = anchorPly
         _replayWhiteLabel.value = importedSource?.whitePlayerName
         _replayBlackLabel.value = importedSource?.blackPlayerName
 
@@ -1041,6 +1085,7 @@ class GameViewModel : ViewModel() {
     }
 
     fun navigateToMove(index: Int) {
+        clearVariationInternal()
         val safeIndex = index.coerceIn(0, moves.size)
         _currentViewIndex.value = safeIndex
         val targetFen = fens[safeIndex]
@@ -1053,6 +1098,127 @@ class GameViewModel : ViewModel() {
         if (safeIndex < moves.size) {
             _queuedPreMove.value = null
         }
+    }
+
+    private fun clearVariationInternal() {
+        variationAnchorPly = -1
+        variationMoves.clear()
+        variationRecords.clear()
+        variationFens.clear()
+        variationCursor = 0
+        _variationState.value = null
+    }
+
+    private fun publishVariationState() {
+        if (variationAnchorPly < 0 || variationCursor <= 0 || variationMoves.isEmpty()) {
+            _variationState.value = null
+            return
+        }
+        val state = VariationState(
+            anchorPly = variationAnchorPly,
+            moves = variationMoves.toList(),
+            records = variationRecords.toList(),
+            fens = variationFens.toList(),
+            cursor = variationCursor
+        )
+        _variationState.value = state
+        val tempBoard = Board()
+        runCatching { tempBoard.loadFromFen(state.currentFen) }
+        _displayedBoard.value = tempBoard
+        _displayedBoardFen.value = state.currentFen
+        cachedTargetsFen = null
+        _hintMove.value = null
+    }
+
+    /**
+     * Plays a legal exploratory ("what-if") move on the Game Review board without mutating
+     * the saved main-line game. If the user is on the main line and plays the exact move that
+     * was played in the game, advances along the main line instead of creating a duplicate branch.
+     *
+     * Returns the resulting [MoveRecord] (for sound/haptic feedback), or `null` if illegal.
+     */
+    fun playVariationMove(move: Move): MoveRecord? {
+        if (!_isReplayMode.value) return null
+        val currentBoard = _displayedBoard.value
+        val legalMoves = runCatching { MoveGenerator.generateLegalMoves(currentBoard) }.getOrDefault(emptyList())
+        if (move !in legalMoves) return null
+
+        // Matching the actual next move on the main line simply steps along the main line.
+        if (variationAnchorPly < 0) {
+            val idx = _currentViewIndex.value
+            if (idx < moves.size && moves[idx] == move) {
+                navigateToMove(idx + 1)
+                return moveRecordList.getOrNull(idx)
+            }
+            variationAnchorPly = idx.coerceIn(0, moves.size)
+            variationFens.clear()
+            variationFens.add(fens[variationAnchorPly])
+            variationMoves.clear()
+            variationRecords.clear()
+            variationCursor = 0
+        } else if (variationCursor < variationMoves.size) {
+            if (variationMoves[variationCursor] == move) {
+                variationCursor++
+                publishVariationState()
+                return variationRecords[variationCursor - 1]
+            }
+            variationMoves.subList(variationCursor, variationMoves.size).clear()
+            variationRecords.subList(variationCursor, variationRecords.size).clear()
+            variationFens.subList(variationCursor + 1, variationFens.size).clear()
+        }
+
+        val boardBefore = currentBoard.clone()
+        val boardAfter = currentBoard.clone()
+        if (!runCatching { boardAfter.doMove(move) }.getOrDefault(false)) return null
+        val record = PgnFormatter.formatMove(boardBefore, move, legalMoves, boardAfter)
+
+        variationMoves.add(move)
+        variationRecords.add(record)
+        variationFens.add(boardAfter.fen)
+        variationCursor = variationMoves.size
+        publishVariationState()
+        return record
+    }
+
+    fun playVariationUciMove(uci: String): MoveRecord? {
+        if (!_isReplayMode.value) return null
+        val move = NearbyProtocol.parseUciMove(uci, _displayedBoard.value.sideToMove) ?: return null
+        return playVariationMove(move)
+    }
+
+    fun navigateVariationTo(targetCursor: Int) {
+        if (variationAnchorPly < 0) return
+        if (targetCursor <= 0) {
+            exitVariation()
+            return
+        }
+        variationCursor = targetCursor.coerceIn(1, variationMoves.size)
+        publishVariationState()
+    }
+
+    fun exitVariation() {
+        if (variationAnchorPly < 0) return
+        val anchor = variationAnchorPly.coerceIn(0, moves.size)
+        clearVariationInternal()
+        navigateToMove(anchor)
+    }
+
+    /**
+     * Returns `(startFen, uciMoves)` leading up to the currently displayed board position,
+     * including any active Game Review variation moves so Stockfish has full repetition context.
+     */
+    fun getDisplayedPositionHistory(): Pair<String, List<String>> {
+        val startFen = fens.firstOrNull() ?: Constants.startStandardFENPosition
+        val activeVar = _variationState.value
+        if (activeVar != null) {
+            val mainPrefix = moves.take(activeVar.anchorPly.coerceIn(0, moves.size))
+                .map { NearbyProtocol.toUci(it) }
+            val varPrefix = activeVar.moves.take(activeVar.cursor)
+                .map { NearbyProtocol.toUci(it) }
+            return startFen to (mainPrefix + varPrefix)
+        }
+        val safeIdx = _currentViewIndex.value.coerceIn(0, moves.size)
+        return startFen to moves.take(safeIdx).map { NearbyProtocol.toUci(it) }
     }
 
     fun getAllFens(): List<String> = fens.toList()

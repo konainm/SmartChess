@@ -2,6 +2,12 @@
 -keep class com.example.stockfishchess.engine.StockfishEngine {
     native <methods>;
 }
+-keep interface com.example.stockfishchess.engine.StockfishEngine$MultiPvCallback {
+    void onUpdate(java.lang.String);
+}
+-keep class * implements com.example.stockfishchess.engine.StockfishEngine$MultiPvCallback {
+    void onUpdate(java.lang.String);
+}
 
 # Preserve chesslib enums and board/move types used via valueOf() and JNI/UCI conversion
 -keep class com.github.bhlangonijr.chesslib.** { *; }

@@ -101,6 +101,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.stockfishchess.engine.EngineEvaluation
+import com.example.stockfishchess.engine.LiveMultiPvSnapshot
 import com.example.stockfishchess.game.BoardPieceOrientation
 import com.example.stockfishchess.game.EngineStrength
 import com.example.stockfishchess.game.GameMode
@@ -114,9 +115,11 @@ import com.example.stockfishchess.game.PreMoveHelper
 import com.example.stockfishchess.ui.components.AppBackButtonRow
 import com.example.stockfishchess.ui.components.ChessBoard
 import com.example.stockfishchess.ui.components.EngineStrengthSlider
+import com.example.stockfishchess.ui.components.ExpandPanelIconButton
 import com.example.stockfishchess.ui.components.ForcedMoveBadge
 import com.example.stockfishchess.ui.components.MoveClassificationBadge
 import com.example.stockfishchess.ui.components.PieceView
+import com.example.stockfishchess.ui.components.ReviewBottomCard
 import com.example.stockfishchess.ui.theme.LocalAppColors
 import com.github.bhlangonijr.chesslib.Piece
 import com.github.bhlangonijr.chesslib.Rank
@@ -243,6 +246,11 @@ fun GameScreen(
     moveClassifications: Map<Int, MoveClassification> = emptyMap(),
     forcedPlies: Set<Int> = emptySet(),
     hasCompletedAnalysis: Boolean = false,
+    liveMultiPvSnapshot: LiveMultiPvSnapshot? = null,
+    isStreamingMultiPv: Boolean = false,
+    isEngineLinesTabActive: Boolean = false,
+    onEngineLinesTabChange: (Boolean) -> Unit = {},
+    onVariationMoveMade: (MoveRecord) -> Unit = {},
     showCpuUsage: Boolean = true,
     preMoveEnabled: Boolean = false,
     boardStyle: com.example.stockfishchess.utils.BoardStyle = com.example.stockfishchess.utils.BoardStyle.GREEN,
@@ -300,6 +308,8 @@ fun GameScreen(
     val nearbyNotice by viewModel.nearbyNotice.collectAsState()
     val disconnectAlertReason by viewModel.disconnectAlertReason.collectAsState()
     val isReplayMode by viewModel.isReplayMode.collectAsState()
+    val variationState by viewModel.variationState.collectAsState()
+    val isExploringVariation = isReplayMode && variationState != null
     val isPlayPositionSession by viewModel.isPlayPositionSession.collectAsState()
     val showLiveAnalysis = isReplayMode || isPlayPositionSession
     val canResumeFromReplay by viewModel.canResumeFromReplay.collectAsState()
@@ -602,12 +612,12 @@ fun GameScreen(
         }
     }
 
-    val currentMoveClassification = if (showLiveAnalysis && currentViewIndex > 0) {
+    val currentMoveClassification = if (showLiveAnalysis && !isExploringVariation && currentViewIndex > 0) {
         moveClassifications[currentViewIndex]
     } else {
         null
     }
-    val isCurrentMoveForced = showLiveAnalysis && currentViewIndex > 0 && currentViewIndex in forcedPlies
+    val isCurrentMoveForced = showLiveAnalysis && !isExploringVariation && currentViewIndex > 0 && currentViewIndex in forcedPlies
 
     val currentOpeningName by produceState<String?>(
         initialValue = null,
@@ -624,6 +634,19 @@ fun GameScreen(
     val isDisplayedPositionTerminal = remember(displayedBoardFen) {
         displayedBoard.isMated || displayedBoard.isStaleMate || displayedBoard.isDraw
     }
+    val terminalDisplayedStatus = remember(displayedBoardFen) {
+        when {
+            displayedBoard.isMated -> if (displayedBoard.sideToMove == Side.WHITE) {
+                "Checkmate • Black wins"
+            } else {
+                "Checkmate • White wins"
+            }
+            displayedBoard.isStaleMate -> "Stalemate • Draw"
+            displayedBoard.isDraw -> "Draw"
+            else -> null
+        }
+    }
+    val canExploreBoard = isReplayMode && !isDisplayedPositionTerminal
 
     val isDisplayedInCheck = remember(displayedBoardFen) {
         displayedBoard.getKingSquare(displayedBoard.sideToMove) != Square.NONE &&
@@ -639,7 +662,18 @@ fun GameScreen(
     val totalFullMoves = PgnFormatter.fullMoveCount(moveHistory.size, initialGameFen)
 
     val isInCheck = if (isReplayMode) isDisplayedInCheck else isLiveInCheck
+    val anchorFullMove = variationState?.let {
+        PgnFormatter.fullMoveCount(it.anchorPly, initialGameFen)
+    } ?: viewedFullMove
     val statusText = when {
+        isExploringVariation -> {
+            val lastSan = variationState?.lastRecord?.san.orEmpty()
+            when {
+                terminalDisplayedStatus != null -> "Exploring • $terminalDisplayedStatus"
+                isDisplayedInCheck -> "Exploring • $lastSan • Check! (from Move $anchorFullMove)"
+                else -> "Exploring • $lastSan (from Move $anchorFullMove)"
+            }
+        }
         isReplayMode && currentOpeningName != null -> "Move $viewedFullMove/$totalFullMoves • $currentOpeningName"
         isReplayMode -> "Move $viewedFullMove/$totalFullMoves"
         isCheckmate -> gameOverMessage
@@ -697,21 +731,70 @@ fun GameScreen(
     val canUndo = moveHistory.isNotEmpty() &&
         !(gameMode == GameMode.ONE_PLAYER && moveHistory.size == 1 && liveBoard.sideToMove == playerSide)
 
-    val lastMove = if (currentViewIndex > 0) moveHistory.getOrNull(currentViewIndex - 1) else null
-    val legalTargetSquares = remember(displayedBoardFen, selectedSquare, isPlayersTurn, isEngineThinking, canPreMoveNow, playerSide) {
+    val lastMove = if (isExploringVariation) {
+        variationState?.lastMove
+    } else if (currentViewIndex > 0) {
+        moveHistory.getOrNull(currentViewIndex - 1)
+    } else {
+        null
+    }
+    val legalTargetSquares = remember(
+        displayedBoardFen,
+        selectedSquare,
+        isPlayersTurn,
+        isEngineThinking,
+        canPreMoveNow,
+        canExploreBoard,
+        playerSide
+    ) {
         when {
             selectedSquare == null -> emptySet()
+            canExploreBoard -> viewModel.getLegalTargets(selectedSquare)
             isPlayersTurn && !isEngineThinking -> viewModel.getLegalTargets(selectedSquare)
             canPreMoveNow -> PreMoveHelper.getPreMoveTargets(displayedBoard, selectedSquare!!, playerSide)
             else -> emptySet()
         }
     }
 
+    val handleReplayVariationMove: (Move) -> Unit = { move ->
+        val wasOnMainLine = viewModel.variationState.value == null
+        val prevIdx = viewModel.currentViewIndex.value
+        val record = viewModel.playVariationMove(move)
+        if (record != null) {
+            onVariationMoveMade(record)
+            if (viewModel.variationState.value != null) {
+                onEngineLinesTabChange(true)
+            } else if (wasOnMainLine && viewModel.currentViewIndex.value != prevIdx) {
+                onMoveNavigated(viewModel.currentViewIndex.value, prevIdx)
+            }
+        }
+    }
+
+    val handlePlayPvFirstMove: (String) -> Unit = { uci ->
+        val wasOnMainLine = viewModel.variationState.value == null
+        val prevIdx = viewModel.currentViewIndex.value
+        val record = viewModel.playVariationUciMove(uci)
+        if (record != null) {
+            selectedSquare = null
+            onVariationMoveMade(record)
+            if (viewModel.variationState.value != null) {
+                onEngineLinesTabChange(true)
+            } else if (wasOnMainLine && viewModel.currentViewIndex.value != prevIdx) {
+                onMoveNavigated(viewModel.currentViewIndex.value, prevIdx)
+            }
+        }
+    }
+
     val onPromotionPieceSelected: (Piece) -> Unit = { promoPiece ->
         val pending = pendingPromotion
         pendingPromotion = null
-        if (pending != null && viewModel.makeMove(Move(pending.from, pending.to, promoPiece))) {
-            onMoveMade()
+        if (pending != null) {
+            val move = Move(pending.from, pending.to, promoPiece)
+            if (isReplayMode) {
+                handleReplayVariationMove(move)
+            } else if (viewModel.makeMove(move)) {
+                onMoveMade()
+            }
         }
     }
 
@@ -723,6 +806,34 @@ fun GameScreen(
             viewModel.clearPreMove()
             selectedSquare = null
             onNavigationOrUndo()
+        } else if (canExploreBoard) {
+            val clickedPiece = displayedBoard.getPiece(square)
+            if (selectedSquare == null) {
+                if (clickedPiece.name.startsWith(displayedBoard.sideToMove.name)) {
+                    selectedSquare = square
+                }
+            } else if (selectedSquare == square) {
+                selectedSquare = null
+            } else if (clickedPiece.name.startsWith(displayedBoard.sideToMove.name)) {
+                selectedSquare = square
+            } else {
+                val fromSq = selectedSquare!!
+                val movingPiece = displayedBoard.getPiece(fromSq)
+                val isPromotion = (movingPiece == Piece.WHITE_PAWN && square.rank == Rank.RANK_8) ||
+                    (movingPiece == Piece.BLACK_PAWN && square.rank == Rank.RANK_1)
+                if (isPromotion && square in legalTargetSquares) {
+                    pendingPromotion = PendingPromotion(
+                        from = fromSq,
+                        to = square,
+                        side = displayedBoard.sideToMove
+                    )
+                    onNavigationOrUndo()
+                    selectedSquare = null
+                } else {
+                    handleReplayVariationMove(Move(fromSq, square))
+                    selectedSquare = null
+                }
+            }
         } else if (isViewingPastMove) {
             selectedSquare = null
             onBlockedPastMoveTap()
@@ -836,7 +947,11 @@ fun GameScreen(
                         hintMove = hintMove,
                         preMove = if (canPreMoveNow) queuedPreMove else null,
                         isPreMoveSelection = canPreMoveNow && selectedSquare != null,
-                        moveIndex = currentViewIndex,
+                        moveIndex = if (isExploringVariation) {
+                            variationState!!.anchorPly + variationState!!.cursor
+                        } else {
+                            currentViewIndex
+                        },
                         moveClassification = currentMoveClassification,
                         isForcedMove = isCurrentMoveForced,
                         legalTargetSquares = legalTargetSquares,
@@ -952,8 +1067,8 @@ fun GameScreen(
                     Spacer(modifier = Modifier.height(6.dp))
 
                     GameControlRow(
-                        currentViewIndex = currentViewIndex,
-                        moveHistorySize = moveHistory.size,
+                        currentViewIndex = if (isExploringVariation) variationState!!.cursor else currentViewIndex,
+                        moveHistorySize = if (isExploringVariation) variationState!!.moves.size else moveHistory.size,
                         isEngineThinking = isEngineThinking,
                         isGameOver = isGameOver,
                         isPassAndPlayResigned = isPassAndPlayResigned,
@@ -976,10 +1091,15 @@ fun GameScreen(
                         drawOfferSent = drawOfferSent,
                         rematchRequested = rematchRequested,
                         onNavigate = { target ->
-                            val prevIdx = viewModel.currentViewIndex.value
                             selectedSquare = null
-                            viewModel.navigateToMove(target)
-                            onMoveNavigated(viewModel.currentViewIndex.value, prevIdx)
+                            if (isExploringVariation) {
+                                viewModel.navigateVariationTo(target)
+                                onNavigationOrUndo()
+                            } else {
+                                val prevIdx = viewModel.currentViewIndex.value
+                                viewModel.navigateToMove(target)
+                                onMoveNavigated(viewModel.currentViewIndex.value, prevIdx)
+                            }
                         },
                         onUndo = {
                             selectedSquare = null
@@ -1054,24 +1174,76 @@ fun GameScreen(
                     if (!usePgnDialog) {
                         Spacer(modifier = Modifier.height(8.dp))
 
-                        MoveHistoryCard(
-                            movePairs = movePairs,
-                            currentViewIndex = currentViewIndex,
-                            moveClassifications = if (showLiveAnalysis) moveClassifications else emptyMap(),
-                            forcedPlies = if (showLiveAnalysis) forcedPlies else emptySet(),
-                            onMoveClick = { targetIndex ->
-                                val prevIdx = viewModel.currentViewIndex.value
-                                selectedSquare = null
-                                viewModel.navigateToMove(targetIndex)
-                                onMoveNavigated(viewModel.currentViewIndex.value, prevIdx)
-                            },
-                            listState = listState,
-                            modifier = if (canFitRightPaneWithoutScroll) {
-                                Modifier.weight(1f).fillMaxWidth()
-                            } else {
-                                Modifier.height(160.dp).fillMaxWidth()
-                            }
-                        )
+                        val bottomCardModifier = if (canFitRightPaneWithoutScroll) {
+                            Modifier.weight(1f).fillMaxWidth()
+                        } else {
+                            Modifier.height(160.dp).fillMaxWidth()
+                        }
+                        if (isExploringVariation) {
+                            ReviewBottomCard(
+                                isLinesTabActive = isEngineLinesTabActive,
+                                onTabChange = { linesActive ->
+                                    onNavigationOrUndo()
+                                    onEngineLinesTabChange(linesActive)
+                                },
+                                variationState = variationState,
+                                displayedBoardFen = displayedBoardFen,
+                                isDisplayedTerminal = isDisplayedPositionTerminal,
+                                terminalStatusText = terminalDisplayedStatus,
+                                liveMultiPvSnapshot = liveMultiPvSnapshot,
+                                isStreamingMultiPv = isStreamingMultiPv,
+                                onPlayPvFirstMove = handlePlayPvFirstMove,
+                                onNavigateVariation = { targetCursor ->
+                                    selectedSquare = null
+                                    viewModel.navigateVariationTo(targetCursor)
+                                    onNavigationOrUndo()
+                                },
+                                onExitVariation = {
+                                    selectedSquare = null
+                                    viewModel.exitVariation()
+                                    onNavigationOrUndo()
+                                },
+                                onExpandClick = {
+                                    onNavigationOrUndo()
+                                    showMoveHistoryDialog = true
+                                },
+                                movesContent = {
+                                    MoveHistoryTableContent(
+                                        movePairs = movePairs,
+                                        currentViewIndex = if (isExploringVariation) -1 else currentViewIndex,
+                                        moveClassifications = if (showLiveAnalysis) moveClassifications else emptyMap(),
+                                        forcedPlies = if (showLiveAnalysis) forcedPlies else emptySet(),
+                                        onMoveClick = { targetIndex ->
+                                            val prevIdx = viewModel.currentViewIndex.value
+                                            selectedSquare = null
+                                            viewModel.navigateToMove(targetIndex)
+                                            onMoveNavigated(viewModel.currentViewIndex.value, prevIdx)
+                                        },
+                                        listState = listState
+                                    )
+                                },
+                                modifier = bottomCardModifier
+                            )
+                        } else {
+                            MoveHistoryCard(
+                                movePairs = movePairs,
+                                currentViewIndex = currentViewIndex,
+                                moveClassifications = if (showLiveAnalysis) moveClassifications else emptyMap(),
+                                forcedPlies = if (showLiveAnalysis) forcedPlies else emptySet(),
+                                onMoveClick = { targetIndex ->
+                                    val prevIdx = viewModel.currentViewIndex.value
+                                    selectedSquare = null
+                                    viewModel.navigateToMove(targetIndex)
+                                    onMoveNavigated(viewModel.currentViewIndex.value, prevIdx)
+                                },
+                                onExpandClick = {
+                                    onNavigationOrUndo()
+                                    showMoveHistoryDialog = true
+                                },
+                                listState = listState,
+                                modifier = bottomCardModifier
+                            )
+                        }
                     }
                 }
             }
@@ -1084,14 +1256,43 @@ fun GameScreen(
             val canFitPortraitWithoutScroll: Boolean
             val boardMaxByHeight: androidx.compose.ui.unit.Dp
             if (usePgnDialog) {
-                val chromeHeight = 290.dp * fontScale.coerceIn(1f, 1.45f)
-                val remainingForBoard = availableHeight - chromeHeight
-                if (remainingForBoard >= 220.dp && fontScale < 1.55f) {
-                    canFitPortraitWithoutScroll = true
-                    boardMaxByHeight = remainingForBoard.coerceAtLeast(220.dp)
+                val expectedPerRow = when {
+                    fontScale >= 1.6f && contentWidth < 360.dp -> 2
+                    fontScale >= 1.35f || contentWidth < 330.dp -> 3
+                    else -> 4
+                }
+                val expectedActionCount = when {
+                    isReplayMode -> if (canResumeFromReplay) 8 else 7
+                    isGameOver -> if (isPassAndPlayResigned) 6 else 5
+                    else -> {
+                        var count = 5 // <, >, Moves, Flip, Resign/Stop
+                        if (!isNearbyMode) count++ // Undo
+                        if (allowHints) count++ // Hint
+                        if (gameMode == GameMode.ONE_PLAYER) count++ // Swap
+                        count
+                    }
+                }
+                val expectedControlRows = ((expectedActionCount + expectedPerRow - 1) / expectedPerRow).coerceAtLeast(1)
+                val scaledTextFactor = fontScale.coerceIn(1f, 1.45f)
+                val buttonRowHeight = 46.dp * fontScale.coerceIn(1f, 1.3f)
+                val controlsHeight = buttonRowHeight * expectedControlRows + 6.dp * (expectedControlRows - 1)
+                val topAndPlayerChrome = 48.dp +
+                    (126.dp * scaledTextFactor) +
+                    36.dp +
+                    (26.dp * scaledTextFactor) +
+                    (if (!isReplayMode) 26.dp else 0.dp) +
+                    54.dp
+                val totalChromeHeight = topAndPlayerChrome + controlsHeight
+                val remainingForBoard = availableHeight - totalChromeHeight
+
+                // Always keep verticalScroll active in dialog mode (no nested weight(1f) LazyColumn)
+                // so no button row can ever clip off-screen at any intermediate zoom or font scale,
+                // while sizing the board to fit all rows on screen whenever space permits.
+                canFitPortraitWithoutScroll = false
+                boardMaxByHeight = if (remainingForBoard >= 220.dp && fontScale < 1.55f) {
+                    remainingForBoard
                 } else {
-                    canFitPortraitWithoutScroll = false
-                    boardMaxByHeight = (availableHeight * 0.56f).coerceAtLeast(200.dp)
+                    (availableHeight * 0.52f).coerceAtLeast(210.dp)
                 }
             } else {
                 canFitPortraitWithoutScroll = availableHeight >= 600.dp
@@ -1193,7 +1394,11 @@ fun GameScreen(
                             hintMove = hintMove,
                             preMove = if (canPreMoveNow) queuedPreMove else null,
                             isPreMoveSelection = canPreMoveNow && selectedSquare != null,
-                            moveIndex = currentViewIndex,
+                            moveIndex = if (isExploringVariation) {
+                            variationState!!.anchorPly + variationState!!.cursor
+                        } else {
+                            currentViewIndex
+                        },
                             moveClassification = currentMoveClassification,
                             isForcedMove = isCurrentMoveForced,
                             legalTargetSquares = legalTargetSquares,
@@ -1235,8 +1440,8 @@ fun GameScreen(
                     Spacer(modifier = Modifier.height(if (isReplayMode) 10.dp else 6.dp))
 
                     GameControlRow(
-                        currentViewIndex = currentViewIndex,
-                        moveHistorySize = moveHistory.size,
+                        currentViewIndex = if (isExploringVariation) variationState!!.cursor else currentViewIndex,
+                        moveHistorySize = if (isExploringVariation) variationState!!.moves.size else moveHistory.size,
                         isEngineThinking = isEngineThinking,
                         isGameOver = isGameOver,
                         isPassAndPlayResigned = isPassAndPlayResigned,
@@ -1259,10 +1464,15 @@ fun GameScreen(
                         drawOfferSent = drawOfferSent,
                         rematchRequested = rematchRequested,
                         onNavigate = { target ->
-                            val prevIdx = viewModel.currentViewIndex.value
                             selectedSquare = null
-                            viewModel.navigateToMove(target)
-                            onMoveNavigated(viewModel.currentViewIndex.value, prevIdx)
+                            if (isExploringVariation) {
+                                viewModel.navigateVariationTo(target)
+                                onNavigationOrUndo()
+                            } else {
+                                val prevIdx = viewModel.currentViewIndex.value
+                                viewModel.navigateToMove(target)
+                                onMoveNavigated(viewModel.currentViewIndex.value, prevIdx)
+                            }
                         },
                         onUndo = {
                             selectedSquare = null
@@ -1337,24 +1547,76 @@ fun GameScreen(
                     if (!usePgnDialog) {
                         Spacer(modifier = Modifier.height(8.dp))
 
-                        MoveHistoryCard(
-                            movePairs = movePairs,
-                            currentViewIndex = currentViewIndex,
-                            moveClassifications = if (showLiveAnalysis) moveClassifications else emptyMap(),
-                            forcedPlies = if (showLiveAnalysis) forcedPlies else emptySet(),
-                            onMoveClick = { targetIndex ->
-                                val prevIdx = viewModel.currentViewIndex.value
-                                selectedSquare = null
-                                viewModel.navigateToMove(targetIndex)
-                                onMoveNavigated(viewModel.currentViewIndex.value, prevIdx)
-                            },
-                            listState = listState,
-                            modifier = if (canFitPortraitWithoutScroll) {
-                                Modifier.weight(1f).fillMaxWidth()
-                            } else {
-                                Modifier.height(170.dp).fillMaxWidth()
-                            }
-                        )
+                        val portraitBottomModifier = if (canFitPortraitWithoutScroll) {
+                            Modifier.weight(1f).fillMaxWidth()
+                        } else {
+                            Modifier.height(170.dp).fillMaxWidth()
+                        }
+                        if (isExploringVariation) {
+                            ReviewBottomCard(
+                                isLinesTabActive = isEngineLinesTabActive,
+                                onTabChange = { linesActive ->
+                                    onNavigationOrUndo()
+                                    onEngineLinesTabChange(linesActive)
+                                },
+                                variationState = variationState,
+                                displayedBoardFen = displayedBoardFen,
+                                isDisplayedTerminal = isDisplayedPositionTerminal,
+                                terminalStatusText = terminalDisplayedStatus,
+                                liveMultiPvSnapshot = liveMultiPvSnapshot,
+                                isStreamingMultiPv = isStreamingMultiPv,
+                                onPlayPvFirstMove = handlePlayPvFirstMove,
+                                onNavigateVariation = { targetCursor ->
+                                    selectedSquare = null
+                                    viewModel.navigateVariationTo(targetCursor)
+                                    onNavigationOrUndo()
+                                },
+                                onExitVariation = {
+                                    selectedSquare = null
+                                    viewModel.exitVariation()
+                                    onNavigationOrUndo()
+                                },
+                                onExpandClick = {
+                                    onNavigationOrUndo()
+                                    showMoveHistoryDialog = true
+                                },
+                                movesContent = {
+                                    MoveHistoryTableContent(
+                                        movePairs = movePairs,
+                                        currentViewIndex = if (isExploringVariation) -1 else currentViewIndex,
+                                        moveClassifications = if (showLiveAnalysis) moveClassifications else emptyMap(),
+                                        forcedPlies = if (showLiveAnalysis) forcedPlies else emptySet(),
+                                        onMoveClick = { targetIndex ->
+                                            val prevIdx = viewModel.currentViewIndex.value
+                                            selectedSquare = null
+                                            viewModel.navigateToMove(targetIndex)
+                                            onMoveNavigated(viewModel.currentViewIndex.value, prevIdx)
+                                        },
+                                        listState = listState
+                                    )
+                                },
+                                modifier = portraitBottomModifier
+                            )
+                        } else {
+                            MoveHistoryCard(
+                                movePairs = movePairs,
+                                currentViewIndex = currentViewIndex,
+                                moveClassifications = if (showLiveAnalysis) moveClassifications else emptyMap(),
+                                forcedPlies = if (showLiveAnalysis) forcedPlies else emptySet(),
+                                onMoveClick = { targetIndex ->
+                                    val prevIdx = viewModel.currentViewIndex.value
+                                    selectedSquare = null
+                                    viewModel.navigateToMove(targetIndex)
+                                    onMoveNavigated(viewModel.currentViewIndex.value, prevIdx)
+                                },
+                                onExpandClick = {
+                                    onNavigationOrUndo()
+                                    showMoveHistoryDialog = true
+                                },
+                                listState = listState,
+                                modifier = portraitBottomModifier
+                            )
+                        }
                     } else {
                         Spacer(modifier = Modifier.height(8.dp))
                     }
@@ -1659,10 +1921,10 @@ fun GameScreen(
                         .verticalScroll(rememberScrollState())
                 ) {
                     Text(
-                        text = if (currentViewIndex > 0) {
-                            "Continue playing from move $viewedFullMove:"
-                        } else {
-                            "Choose how you want to play from this position:"
+                        text = when {
+                            isExploringVariation -> "Continue playing from your explored variation:"
+                            currentViewIndex > 0 -> "Continue playing from move $viewedFullMove:"
+                            else -> "Choose how you want to play from this position:"
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.textBody
@@ -1956,12 +2218,13 @@ fun GameScreen(
             textContentColor = colors.textBody,
             title = {
                 Column {
-                    Text("Move History", fontWeight = FontWeight.Bold)
+                    Text("Moves", fontWeight = FontWeight.Bold)
                     Text(
-                        text = if (moveHistory.isEmpty()) {
-                            "No moves played yet"
-                        } else {
-                            "${PgnFormatter.formatMoveCount(moveHistory.size, initialGameFen)} • Tap any move to jump"
+                        text = when {
+                            isExploringVariation && isEngineLinesTabActive ->
+                                "Tap a line to play it on the board"
+                            moveHistory.isEmpty() -> "No moves played yet"
+                            else -> "${PgnFormatter.formatMoveCount(moveHistory.size, initialGameFen)} • Tap any move to jump"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary
@@ -1969,7 +2232,70 @@ fun GameScreen(
                 }
             },
             text = {
-                if (movePairs.isEmpty()) {
+                if (isExploringVariation) {
+                    ReviewBottomCard(
+                        isLinesTabActive = isEngineLinesTabActive,
+                        onTabChange = { linesActive ->
+                            onNavigationOrUndo()
+                            onEngineLinesTabChange(linesActive)
+                        },
+                        variationState = variationState,
+                        displayedBoardFen = displayedBoardFen,
+                        isDisplayedTerminal = isDisplayedPositionTerminal,
+                        terminalStatusText = terminalDisplayedStatus,
+                        liveMultiPvSnapshot = liveMultiPvSnapshot,
+                        isStreamingMultiPv = isStreamingMultiPv,
+                        onPlayPvFirstMove = { uci ->
+                            handlePlayPvFirstMove(uci)
+                            showMoveHistoryDialog = false
+                        },
+                        onNavigateVariation = { targetCursor ->
+                            selectedSquare = null
+                            viewModel.navigateVariationTo(targetCursor)
+                            onNavigationOrUndo()
+                        },
+                        onExitVariation = {
+                            selectedSquare = null
+                            viewModel.exitVariation()
+                            onNavigationOrUndo()
+                        },
+                        movesContent = {
+                            if (movePairs.isEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 24.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "No moves recorded yet.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.textSecondary,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            } else {
+                                MoveHistoryTableContent(
+                                    movePairs = movePairs,
+                                    currentViewIndex = if (isExploringVariation) -1 else currentViewIndex,
+                                    moveClassifications = if (showLiveAnalysis) moveClassifications else emptyMap(),
+                                    forcedPlies = if (showLiveAnalysis) forcedPlies else emptySet(),
+                                    onMoveClick = { targetIndex ->
+                                        val prevIdx = viewModel.currentViewIndex.value
+                                        selectedSquare = null
+                                        viewModel.navigateToMove(targetIndex)
+                                        onMoveNavigated(viewModel.currentViewIndex.value, prevIdx)
+                                        showMoveHistoryDialog = false
+                                    },
+                                    listState = dialogListState
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 220.dp, max = 380.dp)
+                    )
+                } else if (movePairs.isEmpty()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -3348,11 +3674,11 @@ private fun MoveHistoryCard(
     moveClassifications: Map<Int, MoveClassification>,
     forcedPlies: Set<Int> = emptySet(),
     onMoveClick: (Int) -> Unit,
+    onExpandClick: (() -> Unit)? = null,
     listState: LazyListState,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalAppColors.current
-    val moveNumWidth = (36.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.7f))
     Card(
         modifier = modifier,
         shape = RoundedCornerShape(16.dp),
@@ -3361,24 +3687,59 @@ private fun MoveHistoryCard(
         border = BorderStroke(1.dp, colors.cardBorder)
     ) {
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 10.dp)) {
-            Row(modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
-                Text(
-                    text = "#",
-                    color = colors.accent,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    modifier = Modifier.width(moveNumWidth)
-                )
-                Text(
-                    text = "White",
-                    color = colors.accent,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
+            MoveHistoryTableContent(
+                movePairs = movePairs,
+                currentViewIndex = currentViewIndex,
+                moveClassifications = moveClassifications,
+                forcedPlies = forcedPlies,
+                onMoveClick = onMoveClick,
+                onExpandClick = onExpandClick,
+                listState = listState
+            )
+        }
+    }
+}
+
+@Composable
+private fun MoveHistoryTableContent(
+    movePairs: List<List<MoveRecord>>,
+    currentViewIndex: Int,
+    moveClassifications: Map<Int, MoveClassification>,
+    forcedPlies: Set<Int> = emptySet(),
+    onMoveClick: (Int) -> Unit,
+    onExpandClick: (() -> Unit)? = null,
+    listState: LazyListState
+) {
+    val colors = LocalAppColors.current
+    val moveNumWidth = (36.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.7f))
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "#",
+                color = colors.accent,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                modifier = Modifier.width(moveNumWidth)
+            )
+            Text(
+                text = "White",
+                color = colors.accent,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart
+            ) {
                 Text(
                     text = "Black",
                     color = colors.accent,
@@ -3386,60 +3747,66 @@ private fun MoveHistoryCard(
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.padding(end = if (onExpandClick != null) 30.dp else 0.dp)
                 )
+                if (onExpandClick != null) {
+                    ExpandPanelIconButton(
+                        onClick = onExpandClick,
+                        modifier = Modifier.align(Alignment.CenterEnd)
+                    )
+                }
             }
-            HorizontalDivider(color = colors.divider)
-            Spacer(modifier = Modifier.height(4.dp))
+        }
+        HorizontalDivider(color = colors.divider)
+        Spacer(modifier = Modifier.height(4.dp))
 
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize()
-            ) {
-                itemsIndexed(
-                    items = movePairs,
-                    key = { index, _ -> index },
-                    contentType = { _, _ -> "move_pair" }
-                ) { index, pair ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "${index + 1}.",
-                            color = colors.textSecondary,
-                            style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 1,
-                            modifier = Modifier.width(moveNumWidth)
-                        )
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize()
+        ) {
+            itemsIndexed(
+                items = movePairs,
+                key = { index, _ -> index },
+                contentType = { _, _ -> "move_pair" }
+            ) { index, pair ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${index + 1}.",
+                        color = colors.textSecondary,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        modifier = Modifier.width(moveNumWidth)
+                    )
 
-                        val whitePly = index * 2 + 1
-                        val isWhiteCurrent = currentViewIndex == whitePly
+                    val whitePly = index * 2 + 1
+                    val isWhiteCurrent = currentViewIndex == whitePly
+                    MoveHistoryCell(
+                        record = pair[0],
+                        isCurrent = isWhiteCurrent,
+                        classification = moveClassifications[whitePly],
+                        isForcedMove = whitePly in forcedPlies,
+                        onClick = { onMoveClick(whitePly) },
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    if (pair.size > 1) {
+                        val blackPly = index * 2 + 2
+                        val isBlackCurrent = currentViewIndex == blackPly
                         MoveHistoryCell(
-                            record = pair[0],
-                            isCurrent = isWhiteCurrent,
-                            classification = moveClassifications[whitePly],
-                            isForcedMove = whitePly in forcedPlies,
-                            onClick = { onMoveClick(whitePly) },
+                            record = pair[1],
+                            isCurrent = isBlackCurrent,
+                            classification = moveClassifications[blackPly],
+                            isForcedMove = blackPly in forcedPlies,
+                            onClick = { onMoveClick(blackPly) },
                             modifier = Modifier.weight(1f)
                         )
-
-                        if (pair.size > 1) {
-                            val blackPly = index * 2 + 2
-                            val isBlackCurrent = currentViewIndex == blackPly
-                            MoveHistoryCell(
-                                record = pair[1],
-                                isCurrent = isBlackCurrent,
-                                classification = moveClassifications[blackPly],
-                                isForcedMove = blackPly in forcedPlies,
-                                onClick = { onMoveClick(blackPly) },
-                                modifier = Modifier.weight(1f)
-                            )
-                        } else {
-                            Spacer(modifier = Modifier.weight(1f))
-                        }
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
                     }
                 }
             }

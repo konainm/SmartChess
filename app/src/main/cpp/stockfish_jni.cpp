@@ -3,9 +3,11 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -46,8 +48,20 @@ struct WeakCandidate {
     bool exact = false;
 };
 
+struct LivePvEntry {
+    bool valid = false;
+    bool isMate = false;
+    int scoreValue = 0;
+    int depth = 0;
+    bool exact = false;
+    std::string pvCsv;
+};
+
 struct EvalSlotState {
+    static constexpr int kMaxLiveMultiPv = 3;
+
     std::mutex mutex;
+    std::condition_variable liveCv;
     std::string bestMove;
     std::string exactBestMove;
     int lastDepth = 0;
@@ -73,6 +87,12 @@ struct EvalSlotState {
     int weakBestDepth = 0;
     std::unordered_map<std::string, WeakCandidate> weakCandidates;
 
+    bool liveMultiPvEnabled = false;
+    int liveTargetMultiPv = kMaxLiveMultiPv;
+    bool liveSearchFinished = false;
+    uint64_t liveSeq = 0;
+    std::array<LivePvEntry, kMaxLiveMultiPv> liveLines{};
+
     void reset() {
         std::lock_guard<std::mutex> lock(mutex);
         bestMove.clear();
@@ -96,6 +116,11 @@ struct EvalSlotState {
         collectWeakCandidates = false;
         weakBestDepth = 0;
         weakCandidates.clear();
+        liveMultiPvEnabled = false;
+        liveTargetMultiPv = kMaxLiveMultiPv;
+        liveSearchFinished = false;
+        liveSeq = 0;
+        liveLines = {};
     }
 
     void enableWeakCandidateCollection() {
@@ -103,6 +128,54 @@ struct EvalSlotState {
         collectWeakCandidates = true;
         weakBestDepth = 0;
         weakCandidates.clear();
+    }
+
+    void enableLiveMultiPv(int count) {
+        std::lock_guard<std::mutex> lock(mutex);
+        liveMultiPvEnabled = true;
+        liveTargetMultiPv = std::clamp(count, 1, kMaxLiveMultiPv);
+        liveSearchFinished = false;
+        liveSeq = 0;
+        liveLines = {};
+    }
+
+    void notifyLiveStopped() {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            liveSearchFinished = true;
+            ++liveSeq;
+        }
+        liveCv.notify_all();
+    }
+
+    std::string encodeLiveMultiPvLocked(bool isFinal) const {
+        int maxDepth = 0;
+        for (int i = 0; i < liveTargetMultiPv; ++i) {
+            if (liveLines[i].valid && liveLines[i].depth > maxDepth) {
+                maxDepth = liveLines[i].depth;
+            }
+        }
+        if (maxDepth <= 0) {
+            return {};
+        }
+        std::string out = isFinal ? "1|" : "0|";
+        bool any = false;
+        for (int i = 0; i < liveTargetMultiPv; ++i) {
+            const auto& entry = liveLines[i];
+            if (!entry.valid || entry.pvCsv.empty()) continue;
+            if (entry.depth + 2 < maxDepth) continue;
+            if (any) out += ';';
+            any = true;
+            out += std::to_string(i + 1);
+            out += ':';
+            out += entry.isMate ? "mate:" : "cp:";
+            out += std::to_string(entry.scoreValue);
+            out += ':';
+            out += std::to_string(entry.depth);
+            out += ':';
+            out += entry.pvCsv;
+        }
+        return any ? out : std::string{};
     }
 
     std::string encodeResult() {
@@ -383,15 +456,26 @@ void recordSecondScoreLocked(EvalSlotState& state, const Stockfish::Score& score
 
 void attachCallbacks(Stockfish::Engine& engine, std::shared_ptr<EvalSlotState> state) {
     engine.set_on_bestmove([state](std::string_view bestmove, std::string_view /* ponder */) {
-        std::lock_guard<std::mutex> lock(state->mutex);
-        state->bestMove = std::string(bestmove);
-        LOGD("on_bestmove: %s (depth=%d/%d nodes=%llu nps=%llu time=%llums)",
-             state->bestMove.c_str(),
-             state->lastDepth,
-             state->lastSelDepth,
-             static_cast<unsigned long long>(state->lastNodes),
-             static_cast<unsigned long long>(state->lastNps),
-             static_cast<unsigned long long>(state->lastTimeMs));
+        bool notifyLive = false;
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            state->bestMove = std::string(bestmove);
+            if (state->liveMultiPvEnabled) {
+                state->liveSearchFinished = true;
+                ++state->liveSeq;
+                notifyLive = true;
+            }
+            LOGD("on_bestmove: %s (depth=%d/%d nodes=%llu nps=%llu time=%llums)",
+                 state->bestMove.c_str(),
+                 state->lastDepth,
+                 state->lastSelDepth,
+                 static_cast<unsigned long long>(state->lastNodes),
+                 static_cast<unsigned long long>(state->lastNps),
+                 static_cast<unsigned long long>(state->lastTimeMs));
+        }
+        if (notifyLive) {
+            state->liveCv.notify_all();
+        }
     });
     engine.set_on_verify_network([](std::string_view msg) {
         LOGD("verify_network: %.*s", static_cast<int>(msg.size()), msg.data());
@@ -402,77 +486,108 @@ void attachCallbacks(Stockfish::Engine& engine, std::shared_ptr<EvalSlotState> s
         recordPrimaryScoreLocked(*state, info.score);
     });
     engine.set_on_update_full([state](const Stockfish::Engine::InfoFull& info) {
-        std::lock_guard<std::mutex> lock(state->mutex);
-        state->lastDepth = info.depth;
-        state->lastSelDepth = info.selDepth;
-        state->lastNodes = info.nodes;
-        state->lastNps = info.nps;
-        state->lastTimeMs = info.timeMs;
-        const bool isExact = info.bound.empty();
-        const bool isLowerBound = (info.bound == "lowerbound");
-        if (state->collectWeakCandidates && !info.pv.empty()) {
-            const auto spacePos = info.pv.find(' ');
-            std::string uciMove(spacePos == std::string_view::npos
-                                    ? info.pv
-                                    : info.pv.substr(0, spacePos));
-            if (uciMove.size() >= 4 && uciMove.size() <= 5) {
-                auto [isMate, scoreVal] = extractScorePair(info.score);
-                const int sampling = weakSamplingScore(isMate, scoreVal);
-                const bool mateInOne = isMate && scoreVal == 1;
-                auto it = state->weakCandidates.find(uciMove);
-                if (it == state->weakCandidates.end() ||
-                    info.depth > it->second.depth ||
-                    (info.depth == it->second.depth && (isExact || !it->second.exact))) {
-                    WeakCandidate cand;
-                    cand.move = uciMove;
-                    cand.samplingScore = sampling;
-                    cand.isMateInOne = mateInOne;
-                    cand.depth = info.depth;
-                    cand.exact = isExact;
-                    state->weakCandidates.insert_or_assign(uciMove, std::move(cand));
-                }
-                if (info.depth > state->weakBestDepth) {
-                    state->weakBestDepth = info.depth;
-                }
-            }
-        }
-
-        if (info.multiPV <= 1) {
-            bool improvingLowerBound = false;
-            if (isLowerBound && state->hasLastScore) {
-                auto [newIsMate, newVal] = extractScorePair(info.score);
-                improvingLowerBound =
-                    scoreRank(newIsMate, newVal) > scoreRank(state->lastScoreIsMate, state->lastScoreValue);
-            }
-            if (isExact || !state->hasExactLastScore || improvingLowerBound) {
-                recordPrimaryScoreLocked(*state, info.score);
-                if (isExact) {
-                    state->hasExactLastScore = true;
-                }
-                if (!info.wdl.empty()) {
-                    state->lastWdl = formatWdlCsv(info.wdl);
-                }
-                if (!info.pv.empty()) {
-                    state->lastPv = extractLeadingPvCsv(info.pv, 4);
-                    auto commaPos = state->lastPv.find(',');
-                    std::string firstPvMove = (commaPos == std::string::npos)
-                        ? state->lastPv
-                        : state->lastPv.substr(0, commaPos);
-                    if (firstPvMove.size() >= 4 && firstPvMove.size() <= 5) {
-                        state->exactBestMove = std::move(firstPvMove);
+        bool notifyLive = false;
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            state->lastDepth = info.depth;
+            state->lastSelDepth = info.selDepth;
+            state->lastNodes = info.nodes;
+            state->lastNps = info.nps;
+            state->lastTimeMs = info.timeMs;
+            const bool isExact = info.bound.empty();
+            const bool isLowerBound = (info.bound == "lowerbound");
+            if (state->liveMultiPvEnabled &&
+                info.multiPV >= 1 &&
+                info.multiPV <= EvalSlotState::kMaxLiveMultiPv &&
+                !info.pv.empty()) {
+                const int idx = static_cast<int>(info.multiPV) - 1;
+                std::string pvCsv = extractLeadingPvCsv(info.pv, 8);
+                if (!pvCsv.empty()) {
+                    auto [isMate, scoreVal] = extractScorePair(info.score);
+                    auto& slot = state->liveLines[idx];
+                    if (!slot.valid ||
+                        info.depth > slot.depth ||
+                        (info.depth == slot.depth && (isExact || !slot.exact))) {
+                        slot.valid = true;
+                        slot.isMate = isMate;
+                        slot.scoreValue = scoreVal;
+                        slot.depth = info.depth;
+                        slot.exact = isExact;
+                        slot.pvCsv = std::move(pvCsv);
+                        if (isExact && (info.multiPV == 1 || info.multiPV >= state->liveTargetMultiPv)) {
+                            ++state->liveSeq;
+                            notifyLive = true;
+                        }
                     }
                 }
             }
-        } else if (info.multiPV == 2) {
-            if (isExact || !state->hasExactSecondScore) {
-                recordSecondScoreLocked(*state, info.score);
-                if (isExact) {
-                    state->hasExactSecondScore = true;
-                }
-                if (!info.wdl.empty()) {
-                    state->secondWdl = formatWdlCsv(info.wdl);
+            if (state->collectWeakCandidates && !info.pv.empty()) {
+                const auto spacePos = info.pv.find(' ');
+                std::string uciMove(spacePos == std::string_view::npos
+                                        ? info.pv
+                                        : info.pv.substr(0, spacePos));
+                if (uciMove.size() >= 4 && uciMove.size() <= 5) {
+                    auto [isMate, scoreVal] = extractScorePair(info.score);
+                    const int sampling = weakSamplingScore(isMate, scoreVal);
+                    const bool mateInOne = isMate && scoreVal == 1;
+                    auto it = state->weakCandidates.find(uciMove);
+                    if (it == state->weakCandidates.end() ||
+                        info.depth > it->second.depth ||
+                        (info.depth == it->second.depth && (isExact || !it->second.exact))) {
+                        WeakCandidate cand;
+                        cand.move = uciMove;
+                        cand.samplingScore = sampling;
+                        cand.isMateInOne = mateInOne;
+                        cand.depth = info.depth;
+                        cand.exact = isExact;
+                        state->weakCandidates.insert_or_assign(uciMove, std::move(cand));
+                    }
+                    if (info.depth > state->weakBestDepth) {
+                        state->weakBestDepth = info.depth;
+                    }
                 }
             }
+
+            if (info.multiPV <= 1) {
+                bool improvingLowerBound = false;
+                if (isLowerBound && state->hasLastScore) {
+                    auto [newIsMate, newVal] = extractScorePair(info.score);
+                    improvingLowerBound =
+                        scoreRank(newIsMate, newVal) > scoreRank(state->lastScoreIsMate, state->lastScoreValue);
+                }
+                if (isExact || !state->hasExactLastScore || improvingLowerBound) {
+                    recordPrimaryScoreLocked(*state, info.score);
+                    if (isExact) {
+                        state->hasExactLastScore = true;
+                    }
+                    if (!info.wdl.empty()) {
+                        state->lastWdl = formatWdlCsv(info.wdl);
+                    }
+                    if (!info.pv.empty()) {
+                        state->lastPv = extractLeadingPvCsv(info.pv, 4);
+                        auto commaPos = state->lastPv.find(',');
+                        std::string firstPvMove = (commaPos == std::string::npos)
+                            ? state->lastPv
+                            : state->lastPv.substr(0, commaPos);
+                        if (firstPvMove.size() >= 4 && firstPvMove.size() <= 5) {
+                            state->exactBestMove = std::move(firstPvMove);
+                        }
+                    }
+                }
+            } else if (info.multiPV == 2) {
+                if (isExact || !state->hasExactSecondScore) {
+                    recordSecondScoreLocked(*state, info.score);
+                    if (isExact) {
+                        state->hasExactSecondScore = true;
+                    }
+                    if (!info.wdl.empty()) {
+                        state->secondWdl = formatWdlCsv(info.wdl);
+                    }
+                }
+            }
+        }
+        if (notifyLive) {
+            state->liveCv.notify_one();
         }
     });
     engine.set_on_start([]() {});
@@ -1179,6 +1294,165 @@ Java_com_example_stockfishchess_engine_StockfishEngine_nativeGetLiveHint(
 }
 
 JNIEXPORT void JNICALL
+Java_com_example_stockfishchess_engine_StockfishEngine_nativeStreamMultiPv(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring startFenStr,
+    jstring movesSpaceSeparatedStr,
+    jint multiPv,
+    jint maxDepth,
+    jlong maxNodes,
+    jobject callbackObj) {
+    if (callbackObj == nullptr) {
+        return;
+    }
+    std::string startFen;
+    if (!readJString(env, startFenStr, startFen) || startFen.empty() || startFen.size() > kMaxFenLength) {
+        LOGE("Invalid startFen parameter in nativeStreamMultiPv");
+        return;
+    }
+    std::string movesRaw;
+    if (movesSpaceSeparatedStr != nullptr) {
+        readJString(env, movesSpaceSeparatedStr, movesRaw);
+    }
+    std::vector<std::string> moves = parseMovesSpaceSeparated(movesRaw);
+
+    jclass cbClass = env->GetObjectClass(callbackObj);
+    if (cbClass == nullptr) {
+        return;
+    }
+    jmethodID onUpdateMid = env->GetMethodID(cbClass, "onUpdate", "(Ljava/lang/String;)V");
+    env->DeleteLocalRef(cbClass);
+    if (onUpdateMid == nullptr) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        LOGE("Failed to resolve MultiPvCallback.onUpdate");
+        return;
+    }
+
+    std::lock_guard<std::mutex> lock(g_engineMutex);
+    std::shared_ptr<Stockfish::Engine> engine;
+    {
+        std::lock_guard<std::mutex> ptrLock(g_ptrMutex);
+        engine = g_engine;
+    }
+    if (!engine) {
+        LOGE("Engine not initialized in nativeStreamMultiPv");
+        return;
+    }
+
+    const int clampedMultiPv = std::clamp(static_cast<int>(multiPv), 1, EvalSlotState::kMaxLiveMultiPv);
+    applyThreads(*engine, g_defaultThreads);
+    applyHashMB(*engine, g_defaultHashMB);
+    applyStrengthOptions(*engine, false, 20, -1);
+    applyShowWdl(*engine, false);
+    applyMultiPV(*engine, clampedMultiPv);
+
+    const uint64_t myGen = g_singleEvalGeneration.fetch_add(1) + 1;
+    g_primaryState->reset();
+    g_primaryState->enableLiveMultiPv(clampedMultiPv);
+
+    auto posErr = engine->set_position(startFen, moves);
+    if (posErr.has_value()) {
+        LOGE("Invalid position rejected by nativeStreamMultiPv");
+        return;
+    }
+
+    Stockfish::Search::LimitsType limits;
+    limits.startTime = Stockfish::now();
+    limits.movetime = 0;
+    limits.depth = (maxDepth > 0) ? std::clamp(static_cast<int>(maxDepth), 1, 30) : 22;
+    limits.nodes = (maxNodes > 0)
+        ? static_cast<uint64_t>(std::clamp<jlong>(maxNodes, 10000, 12000000))
+        : 6000000ULL;
+
+    engine->go(limits);
+
+    uint64_t lastDeliveredSeq = 0;
+    std::string lastDeliveredPayload;
+    auto lastEmitTime = std::chrono::steady_clock::now() - std::chrono::milliseconds(200);
+
+    while (true) {
+        std::string pendingPayload;
+        bool finished = false;
+        {
+            std::unique_lock<std::mutex> stateLock(g_primaryState->mutex);
+            g_primaryState->liveCv.wait_for(
+                stateLock,
+                std::chrono::milliseconds(100),
+                [&]() {
+                    return g_primaryState->liveSeq != lastDeliveredSeq ||
+                        g_primaryState->liveSearchFinished ||
+                        g_singleEvalGeneration.load() != myGen;
+                });
+
+            if (g_singleEvalGeneration.load() != myGen) {
+                break;
+            }
+            finished = g_primaryState->liveSearchFinished;
+            const auto nextAllowedEmit = lastEmitTime + std::chrono::milliseconds(85);
+            if (!finished && g_primaryState->liveSeq != lastDeliveredSeq &&
+                std::chrono::steady_clock::now() < nextAllowedEmit) {
+                g_primaryState->liveCv.wait_until(
+                    stateLock,
+                    nextAllowedEmit,
+                    [&]() {
+                        return g_primaryState->liveSearchFinished ||
+                            g_singleEvalGeneration.load() != myGen;
+                    });
+                if (g_singleEvalGeneration.load() != myGen) {
+                    break;
+                }
+                finished = g_primaryState->liveSearchFinished;
+            }
+            if (!finished && g_primaryState->liveSeq != lastDeliveredSeq) {
+                lastDeliveredSeq = g_primaryState->liveSeq;
+                pendingPayload = g_primaryState->encodeLiveMultiPvLocked(false);
+                lastEmitTime = std::chrono::steady_clock::now();
+            }
+        }
+
+        if (!pendingPayload.empty() && pendingPayload != lastDeliveredPayload) {
+            lastDeliveredPayload = pendingPayload;
+            jstring jPayload = env->NewStringUTF(pendingPayload.c_str());
+            if (jPayload != nullptr) {
+                env->CallVoidMethod(callbackObj, onUpdateMid, jPayload);
+                env->DeleteLocalRef(jPayload);
+            }
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+                engine->stop();
+                break;
+            }
+        }
+        if (finished) {
+            break;
+        }
+    }
+
+    engine->wait_for_search_finished();
+
+    std::string finalPayload;
+    {
+        std::lock_guard<std::mutex> stateLock(g_primaryState->mutex);
+        if (g_singleEvalGeneration.load() == myGen) {
+            finalPayload = g_primaryState->encodeLiveMultiPvLocked(true);
+        }
+        g_primaryState->liveMultiPvEnabled = false;
+    }
+
+    if (!finalPayload.empty() && g_singleEvalGeneration.load() == myGen && !env->ExceptionCheck()) {
+        jstring jFinal = env->NewStringUTF(finalPayload.c_str());
+        if (jFinal != nullptr) {
+            env->CallVoidMethod(callbackObj, onUpdateMid, jFinal);
+            env->DeleteLocalRef(jFinal);
+        }
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+        }
+    }
+}
+
+JNIEXPORT void JNICALL
 Java_com_example_stockfishchess_engine_StockfishEngine_nativeStop(
     JNIEnv* /* env */, jobject /* thiz */) {
     // Stop single-engine search only (gameplay / viewer). Parallel analysis pools
@@ -1187,6 +1461,7 @@ Java_com_example_stockfishchess_engine_StockfishEngine_nativeStop(
         return;
     }
     g_singleEvalGeneration.fetch_add(1);
+    g_primaryState->notifyLiveStopped();
     std::shared_ptr<Stockfish::Engine> engine;
     {
         std::lock_guard<std::mutex> ptrLock(g_ptrMutex);
@@ -1202,6 +1477,7 @@ Java_com_example_stockfishchess_engine_StockfishEngine_nativeDestroy(
     JNIEnv* /* env */, jobject /* thiz */, jlong ownerId) {
     g_activePoolId.store(0);
     g_singleEvalGeneration.fetch_add(1);
+    g_primaryState->notifyLiveStopped();
     teardownExtraWorkers();
 
     std::shared_ptr<Stockfish::Engine> engineToStop;

@@ -1,6 +1,7 @@
 package com.example.stockfishchess.game
 
 import androidx.compose.runtime.Immutable
+import com.example.stockfishchess.nearby.NearbyProtocol
 import com.github.bhlangonijr.chesslib.Board
 import com.github.bhlangonijr.chesslib.Constants
 import com.github.bhlangonijr.chesslib.Piece
@@ -8,6 +9,7 @@ import com.github.bhlangonijr.chesslib.PieceType
 import com.github.bhlangonijr.chesslib.Side
 import com.github.bhlangonijr.chesslib.Square
 import com.github.bhlangonijr.chesslib.move.Move
+import com.github.bhlangonijr.chesslib.move.MoveGenerator
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -213,6 +215,50 @@ object PgnFormatter {
             }
         }
         sb.append('\n')
+        return sb.toString()
+    }
+
+    /**
+     * Converts a sequence of UCI engine PV moves starting from [fen] into compact SAN text
+     * with standard move numbering (e.g. `"21. Bxf7+ Kxf7 22. Qh5+"` or `"21... Nf6 22. d4"`).
+     */
+    fun formatUciLineToSan(
+        fen: String,
+        uciMoves: List<String>,
+        maxPlies: Int = 8
+    ): String {
+        if (uciMoves.isEmpty()) return ""
+        val board = Board()
+        if (runCatching { board.loadFromFen(fen) }.isFailure) return ""
+
+        val fenParts = fen.trim().split(" ")
+        var blackToMove = fenParts.getOrNull(1) == "b"
+        var fullMoveNumber = fenParts.getOrNull(5)?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+
+        val sb = StringBuilder()
+        val limit = maxPlies.coerceAtMost(uciMoves.size)
+        for (i in 0 until limit) {
+            val uci = uciMoves[i]
+            val move = NearbyProtocol.parseUciMove(uci, board.sideToMove) ?: break
+            val legal = runCatching { MoveGenerator.generateLegalMoves(board) }.getOrDefault(emptyList())
+            if (move !in legal) break
+            val before = board.clone()
+            if (!runCatching { board.doMove(move) }.getOrDefault(false)) break
+            val san = formatMove(before, move, legal, board).san
+            if (sb.isNotEmpty()) sb.append(' ')
+            if (!blackToMove) {
+                sb.append(fullMoveNumber).append(". ").append(san)
+                blackToMove = true
+            } else {
+                if (i == 0) {
+                    sb.append(fullMoveNumber).append("... ").append(san)
+                } else {
+                    sb.append(san)
+                }
+                blackToMove = false
+                fullMoveNumber++
+            }
+        }
         return sb.toString()
     }
 

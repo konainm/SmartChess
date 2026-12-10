@@ -47,6 +47,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.example.stockfishchess.engine.EngineEvaluation
+import com.example.stockfishchess.engine.LiveMultiPvSnapshot
 import com.example.stockfishchess.engine.StockfishEngine
 import com.example.stockfishchess.game.GameAnalysisCodec
 import com.example.stockfishchess.game.GameAnalysisRequest
@@ -217,6 +218,7 @@ class MainActivity : ComponentActivity() {
 
                 var sharedEvalCache by remember { mutableStateOf<Map<String, EngineEvaluation>>(emptyMap()) }
                 var liveHintCache by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+                var liveMultiPvCache by remember { mutableStateOf<Map<String, LiveMultiPvSnapshot>>(emptyMap()) }
                 var pendingAnalysisRequest by remember { mutableStateOf<GameAnalysisRequest?>(null) }
                 var completedAnalysisResult by remember { mutableStateOf<GameAnalysisResult?>(null) }
                 var isRunningGameAnalysis by remember { mutableStateOf(false) }
@@ -250,6 +252,7 @@ class MainActivity : ComponentActivity() {
                     completedAnalysisResult = null
                     sharedEvalCache = emptyMap()
                     liveHintCache = emptyMap()
+                    liveMultiPvCache = emptyMap()
                     lastSavedLiveGameId = null
                 }
 
@@ -1314,6 +1317,7 @@ class MainActivity : ComponentActivity() {
 
                             composable("game") {
                                 val isReplayMode by gameViewModel.isReplayMode.collectAsState()
+                                val variationState by gameViewModel.variationState.collectAsState()
                                 val isPlayPositionSession by gameViewModel.isPlayPositionSession.collectAsState()
                                 val isGameOverState by gameViewModel.isGameOver.collectAsState()
                                 val isAnalysisActive = isReplayMode || isPlayPositionSession
@@ -1330,6 +1334,14 @@ class MainActivity : ComponentActivity() {
                                 val latestEngineThinking by rememberUpdatedState(isEngineThinking)
                                 val latestRunningGameAnalysis by rememberUpdatedState(isRunningGameAnalysis)
 
+                                var isEngineLinesTabActive by rememberSaveable { mutableStateOf(false) }
+                                val isInVariation = isReplayMode && variationState != null
+                                LaunchedEffect(isInVariation) {
+                                    isEngineLinesTabActive = isInVariation
+                                }
+                                var liveMultiPvSnapshot by remember { mutableStateOf<LiveMultiPvSnapshot?>(null) }
+                                var isStreamingMultiPv by remember { mutableStateOf(false) }
+
                                 var moveClassifications by remember { mutableStateOf<Map<Int, MoveClassification>>(emptyMap()) }
                                 var forcedPlies by remember { mutableStateOf<Set<Int>>(emptySet()) }
                                 var isEvaluatingReplay by remember { mutableStateOf(false) }
@@ -1345,19 +1357,100 @@ class MainActivity : ComponentActivity() {
                                 }
                                 val hasCompletedAnalysis = activeCompletedAnalysis != null
 
+                                val isDisplayedTerminal = remember(displayedBoardFen) {
+                                    val b = gameViewModel.displayedBoard.value
+                                    b.isMated || b.isStaleMate || b.isDraw
+                                }
+                                val wantLiveMultiPv = isReplayMode &&
+                                    variationState != null &&
+                                    !isRunningGameAnalysis &&
+                                    !isEngineThinking &&
+                                    !isDisplayedTerminal
+
+                                val activeLiveEval = liveMultiPvSnapshot
+                                    ?.takeIf { it.fen == displayedBoardFen }
+                                    ?.toPrimaryEvaluation()
+                                    ?: liveMultiPvCache[displayedBoardFen]?.toPrimaryEvaluation()
+
                                 val replayEvaluation = if (isAnalysisActive) {
-                                    activeCompletedAnalysis?.evalByPly?.getOrNull(currentViewIndex)
-                                        ?: sharedEvalCache[displayedBoardFen]
-                                        ?: if (isPlayPositionSession && currentViewIndex > 0) {
-                                            sharedEvalCache[currentFens.getOrNull(currentViewIndex - 1)]
-                                        } else {
-                                            null
+                                    if (variationState != null) {
+                                        val b = gameViewModel.displayedBoard.value
+                                        when {
+                                            b.isMated -> EngineEvaluation(
+                                                isTerminalWhiteWin = b.sideToMove == Side.BLACK,
+                                                isTerminalBlackWin = b.sideToMove == Side.WHITE
+                                            )
+                                            b.isStaleMate || b.isDraw -> EngineEvaluation(whiteCentipawns = 0)
+                                            else -> activeLiveEval ?: sharedEvalCache[displayedBoardFen]
                                         }
+                                    } else {
+                                        activeCompletedAnalysis?.evalByPly?.getOrNull(currentViewIndex)
+                                            ?: sharedEvalCache[displayedBoardFen]
+                                            ?: activeLiveEval
+                                            ?: if (isPlayPositionSession && currentViewIndex > 0) {
+                                                sharedEvalCache[currentFens.getOrNull(currentViewIndex - 1)]
+                                            } else {
+                                                null
+                                            }
+                                    }
                                 } else {
                                     null
                                 }
 
-                                LaunchedEffect(isAnalysisActive, moveHistory, isEngineThinking, isRunningGameAnalysis, completedAnalysisResult) {
+                                // Real-time multi-core MultiPV=3 stream when the Lines tab is open
+                                // or while exploring a what-if variation in Game Review.
+                                LaunchedEffect(
+                                    wantLiveMultiPv,
+                                    displayedBoardFen,
+                                    variationState?.anchorPly,
+                                    variationState?.cursor,
+                                    isEngineThinking,
+                                    isRunningGameAnalysis
+                                ) {
+                                    if (!wantLiveMultiPv) {
+                                        isStreamingMultiPv = false
+                                        return@LaunchedEffect
+                                    }
+                                    val cached = liveMultiPvCache[displayedBoardFen]
+                                    if (cached != null) {
+                                        liveMultiPvSnapshot = cached
+                                        if (cached.isFinal) {
+                                            isStreamingMultiPv = false
+                                            return@LaunchedEffect
+                                        }
+                                    } else {
+                                        liveMultiPvSnapshot = null
+                                    }
+                                    val (startFen, historyUcis) = gameViewModel.getDisplayedPositionHistory()
+                                    isStreamingMultiPv = true
+                                    try {
+                                        stockfishEngine.streamMultiPv(
+                                            fen = displayedBoardFen,
+                                            startFen = startFen,
+                                            uciMovesUpToPosition = historyUcis,
+                                            multiPv = 3,
+                                            maxDepth = 22,
+                                            maxNodes = 6_000_000L
+                                        ).collect { snapshot ->
+                                            if (gameViewModel.displayedBoardFen.value == snapshot.fen) {
+                                                liveMultiPvSnapshot = snapshot
+                                            }
+                                            if (snapshot.isFinal) {
+                                                val updated = if (liveMultiPvCache.size >= 128) {
+                                                    liveMultiPvCache.entries.drop(1).associate { it.key to it.value } +
+                                                        (snapshot.fen to snapshot)
+                                                } else {
+                                                    liveMultiPvCache + (snapshot.fen to snapshot)
+                                                }
+                                                liveMultiPvCache = updated
+                                            }
+                                        }
+                                    } finally {
+                                        isStreamingMultiPv = false
+                                    }
+                                }
+
+                                LaunchedEffect(isAnalysisActive, moveHistory, isEngineThinking, isRunningGameAnalysis, completedAnalysisResult, wantLiveMultiPv) {
                                     if (!isAnalysisActive || isRunningGameAnalysis) {
                                         if (!isAnalysisActive) {
                                             moveClassifications = emptyMap()
@@ -1488,8 +1581,9 @@ class MainActivity : ComponentActivity() {
                                     forcedPlies = localForcedPlies.toSet()
 
                                     // 2. Priority-driven Stockfish analysis loop (viewed position first, then full game)
-                                    // Pause background evaluation while Stockfish is actively calculating a live move or hint.
-                                    if (isEngineThinking) {
+                                    // Pause background evaluation while Stockfish is calculating a live move, hint,
+                                    // or streaming live MultiPV=3 lines.
+                                    if (isEngineThinking || wantLiveMultiPv) {
                                         isEvaluatingReplay = false
                                         return@LaunchedEffect
                                     }
@@ -1550,10 +1644,23 @@ class MainActivity : ComponentActivity() {
                                     viewModel = gameViewModel,
                                     isEngineThinking = isEngineThinking,
                                     replayEvaluation = replayEvaluation,
-                                    isEvaluatingReplay = isEvaluatingReplay && replayEvaluation == null,
+                                    isEvaluatingReplay = (isEvaluatingReplay || isStreamingMultiPv) && replayEvaluation == null,
                                     moveClassifications = moveClassifications,
                                     forcedPlies = forcedPlies,
                                     hasCompletedAnalysis = hasCompletedAnalysis,
+                                    liveMultiPvSnapshot = liveMultiPvSnapshot,
+                                    isStreamingMultiPv = isStreamingMultiPv,
+                                    isEngineLinesTabActive = isEngineLinesTabActive,
+                                    onEngineLinesTabChange = { isEngineLinesTabActive = it },
+                                    onVariationMoveMade = { record ->
+                                        val resultingBoard = gameViewModel.displayedBoard.value
+                                        playSound(resolveSoundForMove(record, resultingBoard))
+                                        when {
+                                            record.isCheckmate || resultingBoard.isMated -> playCheckmateFeedback()
+                                            record.isCheck -> playCheckFeedback()
+                                            else -> playMoveFeedback()
+                                        }
+                                    },
                                     showCpuUsage = showCpuUsage,
                                     preMoveEnabled = preMoveEnabled,
                                     boardStyle = boardStyle,
@@ -1611,20 +1718,31 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onShowReplayBestMove = {
                                         playMoveFeedback()
+                                        val activeVar = gameViewModel.variationState.value
                                         val viewIdx = gameViewModel.currentViewIndex.value
                                         val currentBoard = gameViewModel.displayedBoard.value.clone()
                                         if (!currentBoard.isMated && !currentBoard.isStaleMate && !currentBoard.isDraw) {
                                             val fen = currentBoard.fen
-                                            val allFens = gameViewModel.getAllFens()
-                                            val startFenForViewer = allFens.firstOrNull() ?: Constants.startStandardFENPosition
-                                            val ucisForViewer = gameViewModel.moveHistory.value.map { NearbyProtocol.toUci(it) }
-                                            val cachedMove = MoveClassifier.resolveLegalBestMove(
-                                                board = currentBoard,
-                                                uci = activeCompletedAnalysis?.evalByPly?.getOrNull(viewIdx)?.bestMoveUci
-                                            ) ?: MoveClassifier.resolveLegalBestMove(
-                                                board = currentBoard,
-                                                uci = sharedEvalCache[fen]?.bestMoveUci
-                                            )
+                                            val (startFenForViewer, historyUcis) = gameViewModel.getDisplayedPositionHistory()
+                                            val cachedMove = if (activeVar != null) {
+                                                MoveClassifier.resolveLegalBestMove(
+                                                    board = currentBoard,
+                                                    uci = liveMultiPvSnapshot?.takeIf { it.fen == fen }?.lines?.firstOrNull()?.uciMoves?.firstOrNull()
+                                                        ?: liveMultiPvCache[fen]?.lines?.firstOrNull()?.uciMoves?.firstOrNull()
+                                                        ?: sharedEvalCache[fen]?.bestMoveUci
+                                                )
+                                            } else {
+                                                MoveClassifier.resolveLegalBestMove(
+                                                    board = currentBoard,
+                                                    uci = activeCompletedAnalysis?.evalByPly?.getOrNull(viewIdx)?.bestMoveUci
+                                                ) ?: MoveClassifier.resolveLegalBestMove(
+                                                    board = currentBoard,
+                                                    uci = sharedEvalCache[fen]?.bestMoveUci
+                                                ) ?: MoveClassifier.resolveLegalBestMove(
+                                                    board = currentBoard,
+                                                    uci = liveMultiPvSnapshot?.takeIf { it.fen == fen }?.lines?.firstOrNull()?.uciMoves?.firstOrNull()
+                                                )
+                                            }
                                             if (cachedMove != null) {
                                                 gameViewModel.setHintMove(cachedMove)
                                             } else {
@@ -1637,28 +1755,46 @@ class MainActivity : ComponentActivity() {
                                                     try {
                                                         val started = stockfishEngine.start()
                                                         if (started) {
-                                                            // Use the exact same deterministic MultiPV=2 config as the Game Viewer
-                                                            // badge loop so the Best Move arrow and move badges always agree.
-                                                            val eval = stockfishEngine.evaluatePosition(
-                                                                fen = fen,
-                                                                startFen = startFenForViewer,
-                                                                uciMovesUpToPosition = ucisForViewer.take(viewIdx),
-                                                                maxDepth = 16,
-                                                                maxNodes = 350_000L,
-                                                                hashMB = 32,
-                                                                clearHashBefore = true
-                                                            )
-                                                            if (eval != null && tokenAtLaunch == searchToken) {
-                                                                sharedEvalCache = sharedEvalCache + (fen to eval)
-                                                                val legalMove = MoveClassifier.resolveLegalBestMove(
-                                                                    board = currentBoard,
-                                                                    uci = eval.bestMoveUci
+                                                            if (activeVar != null) {
+                                                                val hintUci = stockfishEngine.getLiveHint(
+                                                                    startFen = startFenForViewer,
+                                                                    uciMovesUpToPosition = historyUcis,
+                                                                    maxDepth = 20,
+                                                                    maxNodes = 3_000_000L
                                                                 )
-                                                                if (legalMove != null &&
-                                                                    gameViewModel.displayedBoard.value.fen == fen &&
-                                                                    gameViewModel.currentViewIndex.value == viewIdx
-                                                                ) {
-                                                                    gameViewModel.setHintMove(legalMove)
+                                                                if (hintUci != null && tokenAtLaunch == searchToken) {
+                                                                    val legalMove = MoveClassifier.resolveLegalBestMove(
+                                                                        board = currentBoard,
+                                                                        uci = hintUci
+                                                                    )
+                                                                    if (legalMove != null && gameViewModel.displayedBoard.value.fen == fen) {
+                                                                        gameViewModel.setHintMove(legalMove)
+                                                                    }
+                                                                }
+                                                            } else {
+                                                                // Use the exact same deterministic MultiPV=2 config as the Game Viewer
+                                                                // badge loop so the Best Move arrow and move badges always agree.
+                                                                val eval = stockfishEngine.evaluatePosition(
+                                                                    fen = fen,
+                                                                    startFen = startFenForViewer,
+                                                                    uciMovesUpToPosition = historyUcis,
+                                                                    maxDepth = 16,
+                                                                    maxNodes = 350_000L,
+                                                                    hashMB = 32,
+                                                                    clearHashBefore = true
+                                                                )
+                                                                if (eval != null && tokenAtLaunch == searchToken) {
+                                                                    sharedEvalCache = sharedEvalCache + (fen to eval)
+                                                                    val legalMove = MoveClassifier.resolveLegalBestMove(
+                                                                        board = currentBoard,
+                                                                        uci = eval.bestMoveUci
+                                                                    )
+                                                                    if (legalMove != null &&
+                                                                        gameViewModel.displayedBoard.value.fen == fen &&
+                                                                        gameViewModel.currentViewIndex.value == viewIdx
+                                                                    ) {
+                                                                        gameViewModel.setHintMove(legalMove)
+                                                                    }
                                                                 }
                                                             }
                                                         }

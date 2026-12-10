@@ -2,9 +2,14 @@ package com.example.stockfishchess.engine
 
 import android.content.Context
 import android.util.Log
+import androidx.compose.runtime.Immutable
 import com.example.stockfishchess.BuildConfig
 import com.example.stockfishchess.game.FenValidator
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -214,7 +219,115 @@ data class EngineEvaluation(
     }
 }
 
+@Immutable
+data class LivePvLine(
+    val rank: Int,
+    val whiteCentipawns: Int? = null,
+    val mateInMovesForWhite: Int? = null,
+    val uciMoves: List<String> = emptyList(),
+    val depth: Int = 0
+) {
+    fun formatEval(): String {
+        if (mateInMovesForWhite != null) {
+            val moves = abs(mateInMovesForWhite).coerceAtLeast(1)
+            return if (mateInMovesForWhite >= 0) "+M$moves" else "-M$moves"
+        }
+        val cp = whiteCentipawns ?: 0
+        val pawns = cp / 100.0
+        return when {
+            cp >= 10 -> String.format(Locale.US, "+%.1f", pawns)
+            cp <= -10 -> String.format(Locale.US, "%.1f", pawns)
+            else -> "0.0"
+        }
+    }
+
+    fun isWhiteAdvantage(): Boolean {
+        if (mateInMovesForWhite != null) return mateInMovesForWhite >= 0
+        return (whiteCentipawns ?: 0) >= 0
+    }
+
+    fun toEngineEvaluation(secondLine: LivePvLine? = null): EngineEvaluation = EngineEvaluation(
+        whiteCentipawns = whiteCentipawns,
+        mateInMovesForWhite = mateInMovesForWhite,
+        bestMoveUci = uciMoves.firstOrNull(),
+        secondWhiteCentipawns = secondLine?.whiteCentipawns,
+        secondMateInMovesForWhite = secondLine?.mateInMovesForWhite,
+        pvUci = uciMoves.take(4)
+    )
+}
+
+@Immutable
+data class LiveMultiPvSnapshot(
+    val fen: String,
+    val depth: Int,
+    val lines: List<LivePvLine>,
+    val isFinal: Boolean = false
+) {
+    fun toPrimaryEvaluation(): EngineEvaluation? {
+        val top = lines.firstOrNull() ?: return null
+        return top.toEngineEvaluation(lines.getOrNull(1))
+    }
+
+    companion object {
+        fun parseNativeStreamPayload(raw: String, fen: String): LiveMultiPvSnapshot? {
+            val trimmed = raw.trim()
+            val pipeIdx = trimmed.indexOf('|')
+            if (pipeIdx <= 0) return null
+            val isFinal = trimmed.substring(0, pipeIdx) == "1"
+            val body = trimmed.substring(pipeIdx + 1)
+            if (body.isEmpty()) return null
+
+            val sp = fen.indexOf(' ')
+            val isBlackToMove = sp > 0 && fen.getOrNull(sp + 1) == 'b'
+
+            val parsedLines = mutableListOf<LivePvLine>()
+            for (segment in body.split(';')) {
+                val parts = segment.split(':')
+                if (parts.size < 5) continue
+                val rank = parts[0].toIntOrNull() ?: continue
+                val kind = parts[1]
+                val rawVal = parts[2].toIntOrNull() ?: continue
+                val depth = parts[3].toIntOrNull() ?: continue
+                val ucis = parts[4].split(',')
+                    .map { it.trim().lowercase() }
+                    .filter { it.length in 4..5 }
+                if (ucis.isEmpty()) continue
+
+                val signedVal = if (isBlackToMove) -rawVal else rawVal
+                val line = when (kind) {
+                    "mate" -> LivePvLine(
+                        rank = rank,
+                        mateInMovesForWhite = signedVal,
+                        uciMoves = ucis,
+                        depth = depth
+                    )
+                    "cp" -> LivePvLine(
+                        rank = rank,
+                        whiteCentipawns = signedVal,
+                        uciMoves = ucis,
+                        depth = depth
+                    )
+                    else -> continue
+                }
+                parsedLines.add(line)
+            }
+            if (parsedLines.isEmpty()) return null
+            val sorted = parsedLines.sortedBy { it.rank }
+            val topDepth = sorted.maxOf { it.depth }
+            return LiveMultiPvSnapshot(
+                fen = fen,
+                depth = topDepth,
+                lines = sorted,
+                isFinal = isFinal
+            )
+        }
+    }
+}
+
 class StockfishEngine(private val context: Context) {
+    fun interface MultiPvCallback {
+        fun onUpdate(encoded: String)
+    }
 
     companion object {
         private const val TAG = "StockfishEngine"
@@ -283,6 +396,14 @@ class StockfishEngine(private val context: Context) {
         maxDepth: Int,
         maxNodes: Long
     ): String?
+    private external fun nativeStreamMultiPv(
+        startFen: String,
+        movesSpaceSeparated: String,
+        multiPv: Int,
+        maxDepth: Int,
+        maxNodes: Long,
+        callback: MultiPvCallback
+    )
     private external fun nativeStop()
     private external fun nativeDestroy(ownerId: Long)
 
@@ -467,6 +588,54 @@ class StockfishEngine(private val context: Context) {
             maxNodes = maxNodes
         )?.trim()?.lowercase()?.takeIf { it.length in 4..5 }
     }
+
+    /**
+     * Streams progressive multi-core Stockfish 19 MultiPV snapshots (default top 3 lines up to
+     * Depth 22 / 6M nodes) for interactive Game Review exploration. Cancelling collection stops
+     * the native search immediately.
+     */
+    fun streamMultiPv(
+        fen: String,
+        startFen: String = fen,
+        uciMovesUpToPosition: List<String> = emptyList(),
+        multiPv: Int = 3,
+        maxDepth: Int = 22,
+        maxNodes: Long = 6_000_000L
+    ): Flow<LiveMultiPvSnapshot> = callbackFlow {
+        if (!FenValidator.isStructurallyValid(fen) || !FenValidator.isStructurallyValid(startFen)) {
+            close()
+            return@callbackFlow
+        }
+        if (!isNativeEngineAlive() && !start()) {
+            close()
+            return@callbackFlow
+        }
+        val movesArg = if (uciMovesUpToPosition.isEmpty()) "" else uciMovesUpToPosition.joinToString(" ")
+        val callback = MultiPvCallback { encoded ->
+            val snapshot = LiveMultiPvSnapshot.parseNativeStreamPayload(encoded, fen)
+            if (snapshot != null) {
+                trySend(snapshot)
+            }
+        }
+        val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
+            if (cause != null && isNativeEngineAlive()) {
+                nativeStop()
+            }
+        }
+        try {
+            nativeStreamMultiPv(
+                startFen = startFen,
+                movesSpaceSeparated = movesArg,
+                multiPv = multiPv.coerceIn(1, 3),
+                maxDepth = maxDepth.coerceIn(1, 30),
+                maxNodes = maxNodes.coerceIn(10_000L, 12_000_000L),
+                callback = callback
+            )
+        } finally {
+            cancelHandle?.dispose()
+            close()
+        }
+    }.flowOn(Dispatchers.IO)
 
     fun stop() {
         if (isNativeEngineAlive()) {
