@@ -199,13 +199,65 @@ object SavedGamesCodec {
     }
 }
 
+object BundledGames {
+    data class Spec(
+        val stableId: String,
+        val assetPath: String
+    )
+
+    val ENTRIES: List<Spec> = listOf(
+        Spec(
+            stableId = "bundled-chesscom-3200-vs-smartchess-3650",
+            assetPath = "bundled_games/Chess.com_Maximum_3200_vs_Smart_Chess_3650.pgn"
+        )
+    )
+
+    /**
+     * Merges any bundled PGN games into [existingGames] once per installation.
+     * - When [alreadySeeded] is true, returns [existingGames] unchanged so user deletions persist.
+     * - Skips any bundled game whose ID or exact starting position + move list already exists.
+     */
+    fun seedIfNeeded(
+        existingGames: List<SavedGame>,
+        alreadySeeded: Boolean,
+        loadPgn: (assetPath: String) -> String?,
+        nowMs: Long = System.currentTimeMillis()
+    ): Pair<List<SavedGame>, Boolean> {
+        if (alreadySeeded) return existingGames to false
+
+        val additions = mutableListOf<SavedGame>()
+        for ((index, spec) in ENTRIES.withIndex()) {
+            val rawPgn = loadPgn(spec.assetPath) ?: continue
+            val parsed = PgnImporter.parseToSavedGame(rawPgn).getOrNull() ?: continue
+            val alreadyPresent = existingGames.any { existing ->
+                existing.id == spec.stableId ||
+                    (existing.initialFen == parsed.initialFen && existing.uciMoves == parsed.uciMoves)
+            }
+            if (!alreadyPresent) {
+                additions.add(
+                    parsed.copy(
+                        id = spec.stableId,
+                        savedAtMs = nowMs + index
+                    )
+                )
+            }
+        }
+        if (additions.isEmpty()) return existingGames to false
+
+        val merged = (existingGames + additions).sortedByDescending { it.savedAtMs }
+        return merged to true
+    }
+}
+
 class SavedGamesRepository(context: Context) {
     companion object {
         private const val MAX_STORAGE_BYTES = 4 * 1024 * 1024L // 4 MB
         private const val MAX_STORED_GAMES = 500
     }
 
-    private val storageFile = File(context.filesDir, "saved_games_v1.dat")
+    private val appContext = context.applicationContext
+    private val storageFile = File(appContext.filesDir, "saved_games_v1.dat")
+    private val bundledSeedMarkerFile = File(appContext.filesDir, "bundled_games_seeded_v1.flag")
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val ioMutex = Mutex()
     private val _savedGames = MutableStateFlow<List<SavedGame>>(emptyList())
@@ -230,7 +282,28 @@ class SavedGamesRepository(context: Context) {
                     }
                     decoded
                 }.getOrDefault(emptyList())
-                _savedGames.value = loaded
+
+                val alreadySeeded = bundledSeedMarkerFile.exists()
+                val (finalGames, didSeed) = BundledGames.seedIfNeeded(
+                    existingGames = loaded,
+                    alreadySeeded = alreadySeeded,
+                    loadPgn = { assetPath ->
+                        runCatching {
+                            appContext.assets.open(assetPath).bufferedReader(StandardCharsets.UTF_8).use {
+                                it.readText()
+                            }
+                        }.getOrNull()
+                    }
+                )
+                if (!alreadySeeded) {
+                    if (didSeed) {
+                        persistBlocking(finalGames.take(MAX_STORED_GAMES))
+                    }
+                    runCatching {
+                        bundledSeedMarkerFile.writeText("1", StandardCharsets.UTF_8)
+                    }
+                }
+                _savedGames.value = finalGames.take(MAX_STORED_GAMES)
             }
         }
     }

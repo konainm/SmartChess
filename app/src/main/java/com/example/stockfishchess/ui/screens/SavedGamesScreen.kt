@@ -515,7 +515,7 @@ fun SavedGamesScreen(
                         .verticalScroll(rememberScrollState())
                 ) {
                     Text(
-                        text = "Paste any standard PGN from Chess.com, Lichess, or the web—or pick a .pgn file from your device.",
+                        text = "Paste any standard PGN, or pick a .pgn file from your device.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary
                     )

@@ -4,8 +4,10 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import com.example.stockfishchess.BuildConfig
 import com.example.stockfishchess.nearby.NearbyMessage
@@ -87,6 +89,11 @@ class OnlineConnectionManager(context: Context) {
     private val auth: FirebaseAuth by lazy { FirebaseAuth.getInstance() }
     private val database: FirebaseDatabase by lazy { FirebaseDatabase.getInstance() }
 
+    private var currentDefaultNetwork: Network? = null
+    private var isDefaultNetworkBlocked: Boolean = false
+    private var lastLostNetwork: Network? = null
+    private var lastLostAtElapsedMs: Long = 0L
+
     private val _state = MutableStateFlow<OnlineConnectionState>(OnlineConnectionState.Idle)
     val state: StateFlow<OnlineConnectionState> = _state.asStateFlow()
 
@@ -116,19 +123,65 @@ class OnlineConnectionManager(context: Context) {
     private var startHandshakeTimeoutRunnable: Runnable? = null
     private var offlineGraceRunnable: Runnable? = null
     private var serverDisconnectGraceRunnable: Runnable? = null
+    private var delayedRecheckRunnables: MutableList<Runnable> = mutableListOf()
     private var networkCallbackRegistered: Boolean = false
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            postConnectivityRefresh()
+            mainHandler.post {
+                currentDefaultNetwork = network
+                isDefaultNetworkBlocked = false
+                if (lastLostNetwork == network) {
+                    lastLostNetwork = null
+                }
+                handleConnectivityUpdate(checkActiveInternet())
+                scheduleDelayedConnectivityRechecks()
+            }
         }
 
         override fun onLost(network: Network) {
-            postConnectivityRefresh()
+            mainHandler.post {
+                lastLostNetwork = network
+                lastLostAtElapsedMs = SystemClock.elapsedRealtime()
+                if (currentDefaultNetwork == null || currentDefaultNetwork == network) {
+                    currentDefaultNetwork = null
+                    isDefaultNetworkBlocked = false
+                    // With registerDefaultNetworkCallback, onLost indicates the system default
+                    // network is gone; update immediately without racing cm.activeNetwork teardown.
+                    handleConnectivityUpdate(false)
+                    scheduleDelayedConnectivityRechecks()
+                } else {
+                    handleConnectivityUpdate(checkActiveInternet())
+                }
+            }
+        }
+
+        override fun onUnavailable() {
+            mainHandler.post {
+                currentDefaultNetwork = null
+                isDefaultNetworkBlocked = false
+                handleConnectivityUpdate(false)
+            }
         }
 
         override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-            postConnectivityRefresh()
+            val capsOnline = isCapabilitiesOnline(networkCapabilities)
+            mainHandler.post {
+                currentDefaultNetwork = network
+                if (capsOnline && lastLostNetwork == network) {
+                    lastLostNetwork = null
+                }
+                handleConnectivityUpdate(capsOnline && !isDefaultNetworkBlocked)
+            }
+        }
+
+        override fun onBlockedStatusChanged(network: Network, blocked: Boolean) {
+            mainHandler.post {
+                if (currentDefaultNetwork == null || currentDefaultNetwork == network) {
+                    isDefaultNetworkBlocked = blocked
+                    handleConnectivityUpdate(!blocked && checkActiveInternet())
+                }
+            }
         }
     }
 
@@ -147,18 +200,54 @@ class OnlineConnectionManager(context: Context) {
         return online
     }
 
-    private fun postConnectivityRefresh() {
-        mainHandler.post {
-            handleConnectivityUpdate(checkActiveInternet())
+    private fun scheduleDelayedConnectivityRechecks() {
+        cancelDelayedConnectivityRechecks()
+        for (delayMs in listOf(500L, 1500L)) {
+            val runnable = Runnable {
+                handleConnectivityUpdate(checkActiveInternet())
+            }
+            delayedRecheckRunnables.add(runnable)
+            mainHandler.postDelayed(runnable, delayMs)
         }
+    }
+
+    private fun cancelDelayedConnectivityRechecks() {
+        for (runnable in delayedRecheckRunnables) {
+            mainHandler.removeCallbacks(runnable)
+        }
+        delayedRecheckRunnables.clear()
+    }
+
+    private fun isCapabilitiesOnline(caps: NetworkCapabilities?): Boolean {
+        if (caps == null) return false
+        val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        if (!hasInternet) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED)
+        ) {
+            return false
+        }
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH)
     }
 
     private fun checkActiveInternet(): Boolean {
         val cm = connectivityManager ?: return true
         val active = cm.activeNetwork ?: return false
+        if (active == lastLostNetwork &&
+            SystemClock.elapsedRealtime() - lastLostAtElapsedMs < 2_000L
+        ) {
+            return false
+        }
+        if (isDefaultNetworkBlocked && active == currentDefaultNetwork) {
+            return false
+        }
         val caps = cm.getNetworkCapabilities(active) ?: return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        return isCapabilitiesOnline(caps)
     }
 
     private fun handleConnectivityUpdate(isOnline: Boolean) {
@@ -567,6 +656,7 @@ class OnlineConnectionManager(context: Context) {
 
     fun release() {
         cancelAllTimers()
+        cancelDelayedConnectivityRechecks()
         cleanupListenersOnly(removeRoomIfWaiting = false)
         if (networkCallbackRegistered) {
             runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }

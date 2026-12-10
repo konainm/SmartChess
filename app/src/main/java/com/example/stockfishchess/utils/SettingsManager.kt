@@ -31,7 +31,7 @@ enum class BoardStyle(
     BROWN("Brown", 0xFFEFE9E1, 0xFF9E7C65),
     PURPLE("Purple", 0xFFDED0F1, 0xFF9C7CC6),
     BLACK_WHITE(
-        label = "Black & White",
+        label = "Black",
         lightColor = 0xFFF2F3F5,
         darkColor = 0xFF7D828A,
         darkThemeLightColor = 0xFFE4E6EA,

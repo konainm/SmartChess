@@ -279,10 +279,10 @@ class MoveClassificationTest {
     }
 
     @Test
-    fun gameAnalysisCodecV3RoundTripsMultiPv2AndUpgradesLegacyPayloads() {
+    fun gameAnalysisCodecRoundTripsGa1AndRejectsUnknownVersions() {
         val moves = listOf("e2e4", "e7e5", "g1f3", "b8c6")
         val req = GameAnalysisRequest(
-            savedGameId = "test-v3",
+            savedGameId = "test-ga1",
             title = "Test",
             whiteName = "White",
             blackName = "Black",
@@ -308,33 +308,17 @@ class MoveClassificationTest {
         )
         val original = GameAnalyzer.computeResult(req, fens, parsedMoves, evals)
         val encoded = GameAnalysisCodec.encode(original)
-        assertTrue(encoded.startsWith("GA12;"))
+        assertTrue(encoded.startsWith("GA1;"))
 
         val decoded = GameAnalysisCodec.decode(encoded, req)
         assertNotNull(decoded)
         assertEquals(evals, decoded!!.evalByPly)
+        assertEquals(original.whiteAccuracy, decoded.whiteAccuracy, 0.01)
+        assertEquals(original.blackAccuracy, decoded.blackAccuracy, 0.01)
         assertEquals(original.classificationsByPly, decoded.classificationsByPly)
 
-        // Legacy GA4-GA11 payloads automatically recompute with current Lichess standard aggregation
-        val legacyGa11 = encoded.replaceFirst("GA12;", "GA11;")
-        val decodedGa11 = GameAnalysisCodec.decode(legacyGa11, req)
-        assertNotNull(decodedGa11)
-        assertEquals(original.whiteAccuracy, decodedGa11!!.whiteAccuracy, 0.01)
-        assertEquals(original.classificationsByPly, decodedGa11.classificationsByPly)
-
-        // Legacy GA1 string auto-upgrades cleanly to the 10-category model & balanced accuracy
-        val legacyGa1 = "GA1;950,920,0,0;c25:e2e4,c20:e7e5,c30:g1f3,c25:b8c6,c30:f1b5;1=3,2=3,3=3,4=3"
-        val decodedLegacy = GameAnalysisCodec.decode(legacyGa1, req)
-        assertNotNull(decodedLegacy)
-        assertEquals(MoveClassification.BOOK, decodedLegacy!!.classificationsByPly[1])
-        assertTrue("Expected high book-move accuracy (>97%), got ${decodedLegacy.whiteAccuracy}", decodedLegacy.whiteAccuracy > 97.0)
-
-        // Legacy GA3 string continues to decode cleanly
-        val legacyGa3 = "GA3;985,970,0,0;c25:e2e4:c15,c20:e7e5:c35,c30:g1f3,c25:b8c6,c30:f1b5;1=5,2=5,3=5,4=5"
-        val decodedGa3 = GameAnalysisCodec.decode(legacyGa3, req)
-        assertNotNull(decodedGa3)
-        assertEquals(98.5, decodedGa3!!.whiteAccuracy, 0.01)
-        assertEquals(MoveClassification.BOOK, decodedGa3.classificationsByPly[1])
+        // Unknown / non-GA1 prefixes cleanly return null so games are freshly analyzed
+        assertNull(GameAnalysisCodec.decode(encoded.replaceFirst("GA1;", "GA12;"), req))
     }
 
     @Test

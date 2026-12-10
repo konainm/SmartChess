@@ -74,12 +74,15 @@ fun AppCircularSlider(
     var dragPositionPx by remember { mutableFloatStateOf(0f) }
 
     val thumbRadiusDp = 11.dp
+    // Reserve full outer radius (12.5.dp active thumb + 5.dp halo + 0.5.dp clearance)
+    // so offscreen alpha layers never clip the thumb or halo at either endpoint.
+    val horizontalInsetDp = 18.dp
     val animatedThumbRadius by animateDpAsState(
         targetValue = if (isDragging) 12.5.dp else thumbRadiusDp,
         animationSpec = tween(durationMillis = 120),
         label = "circularSliderThumbRadius"
     )
-    val horizontalInsetPx = with(density) { thumbRadiusDp.toPx() }
+    val horizontalInsetPx = with(density) { horizontalInsetDp.toPx() }
 
     fun xToValue(xPx: Float): Int {
         val usable = (trackBoxWidthPx - 2f * horizontalInsetPx).coerceAtLeast(1f)
@@ -155,7 +158,7 @@ fun AppCircularSlider(
                 }
             )
     ) {
-        val inset = thumbRadiusDp.toPx()
+        val inset = horizontalInsetDp.toPx()
         val leftX = inset
         val rightX = (size.width - inset).coerceAtLeast(leftX + 1f)
         val usableWidth = rightX - leftX

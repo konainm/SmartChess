@@ -113,12 +113,15 @@ fun EngineStrengthSlider(
     }
 
     val thumbRadiusDp = 11.dp
+    // Reserve full outer radius (12.5.dp active thumb + 5.dp halo + 0.5.dp clearance)
+    // so disabled offscreen alpha layers (alpha = 0.45f) never clip the thumb edges.
+    val horizontalInsetDp = 18.dp
     val animatedThumbRadius by animateDpAsState(
         targetValue = if (isDragging || atBoundary) 12.5.dp else thumbRadiusDp,
         animationSpec = tween(durationMillis = 120),
         label = "strengthThumbRadius"
     )
-    val horizontalInsetPx = with(density) { thumbRadiusDp.toPx() }
+    val horizontalInsetPx = with(density) { horizontalInsetDp.toPx() }
 
     fun xToStep(xPx: Float): Int {
         val usable = (trackBoxWidthPx - 2f * horizontalInsetPx).coerceAtLeast(1f)
@@ -225,7 +228,7 @@ fun EngineStrengthSlider(
                     }
                 )
         ) {
-            val inset = thumbRadiusDp.toPx()
+            val inset = horizontalInsetDp.toPx()
             val leftX = inset
             val rightX = (size.width - inset).coerceAtLeast(leftX + 1f)
             val usableWidth = rightX - leftX
@@ -331,7 +334,7 @@ fun EngineStrengthSlider(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = thumbRadiusDp),
+                .padding(horizontal = horizontalInsetDp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {

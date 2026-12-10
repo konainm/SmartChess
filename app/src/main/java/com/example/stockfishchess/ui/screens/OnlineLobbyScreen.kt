@@ -43,9 +43,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -77,6 +79,7 @@ import com.example.stockfishchess.online.OnlineConnectionManager
 import com.example.stockfishchess.online.OnlineConnectionState
 import com.example.stockfishchess.ui.components.AppBackButtonRow
 import com.example.stockfishchess.ui.theme.LocalAppColors
+import kotlinx.coroutines.delay
 
 private enum class OnlineLobbyRole {
     HOST, JOIN
@@ -111,6 +114,9 @@ fun OnlineLobbyScreen(
         mutableStateOf(TextFieldValue(""))
     }
 
+    val scrollState = rememberScrollState()
+    var wasInternetAvailable by remember { mutableStateOf(isInternetAvailable) }
+
     DisposableEffect(lifecycleOwner, connectionManager) {
         connectionManager.refreshNetworkState()
         val observer = LifecycleEventObserver { _, event ->
@@ -122,6 +128,23 @@ fun OnlineLobbyScreen(
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
+    }
+
+    // Live connectivity backstop while the Online Lobby is open so toggling Wi-Fi / mobile data
+    // from Quick Settings updates the offline banner promptly even if a system callback races.
+    LaunchedEffect(connectionManager) {
+        while (true) {
+            delay(1_000L)
+            connectionManager.refreshNetworkState()
+        }
+    }
+
+    // Bring the "No Internet Connection" banner into view if connectivity drops while scrolled down.
+    LaunchedEffect(isInternetAvailable) {
+        if (wasInternetAvailable && !isInternetAvailable) {
+            scrollState.animateScrollTo(0)
+        }
+        wasInternetAvailable = isInternetAvailable
     }
 
     DisposableEffect(connectionManager) {
@@ -140,7 +163,7 @@ fun OnlineLobbyScreen(
         modifier = Modifier
             .fillMaxSize()
             .imePadding()
-            .verticalScroll(rememberScrollState()),
+            .verticalScroll(scrollState),
         contentAlignment = Alignment.TopCenter
     ) {
         val screenWidth = maxWidth

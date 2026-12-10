@@ -343,18 +343,7 @@ object AccuracyCalculator {
  * (only for games explicitly saved on the device).
  */
 object GameAnalysisCodec {
-    private const val PREFIX_V1 = "GA1"
-    private const val PREFIX_V2 = "GA2"
-    private const val PREFIX_V3 = "GA3"
-    private const val PREFIX_V4 = "GA4"
-    private const val PREFIX_V5 = "GA5"
-    private const val PREFIX_V6 = "GA6"
-    private const val PREFIX_V7 = "GA7"
-    private const val PREFIX_V8 = "GA8"
-    private const val PREFIX_V9 = "GA9"
-    private const val PREFIX_V10 = "GA10"
-    private const val PREFIX_V11 = "GA11"
-    private const val PREFIX_V12 = "GA12"
+    private const val VERSION = "GA1"
 
     private fun encodeWdl(wdl: Wdl?): String =
         if (wdl != null) "${wdl.win}.${wdl.draw}.${wdl.loss}" else ""
@@ -380,7 +369,7 @@ object GameAnalysisCodec {
 
     fun encode(result: GameAnalysisResult): String {
         val sb = StringBuilder()
-        sb.append(PREFIX_V12).append(';')
+        sb.append(VERSION).append(';')
         sb.append((result.whiteAccuracy * 10.0).roundToInt()).append(',')
         sb.append((result.blackAccuracy * 10.0).roundToInt()).append(",0,0;")
 
@@ -427,21 +416,7 @@ object GameAnalysisCodec {
     fun decode(raw: String?, request: GameAnalysisRequest): GameAnalysisResult? {
         if (raw.isNullOrBlank()) return null
         val sections = raw.split(';')
-        val version = sections.getOrNull(0)
-        if (sections.size < 4 ||
-            (version != PREFIX_V1 &&
-                version != PREFIX_V2 &&
-                version != PREFIX_V3 &&
-                version != PREFIX_V4 &&
-                version != PREFIX_V5 &&
-                version != PREFIX_V6 &&
-                version != PREFIX_V7 &&
-                version != PREFIX_V8 &&
-                version != PREFIX_V9 &&
-                version != PREFIX_V10 &&
-                version != PREFIX_V11 &&
-                version != PREFIX_V12)
-        ) {
+        if (sections.size < 4 || sections[0] != VERSION) {
             return null
         }
 
@@ -516,27 +491,6 @@ object GameAnalysisCodec {
                     pvUci = pvList
                 )
             }
-        }
-
-        // Legacy GA1-GA11 (except GA3) re-derive classifications and accuracy from saved evals
-        // so Lichess's standard σ ∈ [0.5, 12.0] & 50/50 blend apply immediately on open.
-        if (version == PREFIX_V1 ||
-            version == PREFIX_V2 ||
-            version == PREFIX_V4 ||
-            version == PREFIX_V5 ||
-            version == PREFIX_V6 ||
-            version == PREFIX_V7 ||
-            version == PREFIX_V8 ||
-            version == PREFIX_V9 ||
-            version == PREFIX_V10 ||
-            version == PREFIX_V11
-        ) {
-            return GameAnalyzer.computeResult(
-                request = request,
-                fensByPly = fensByPly,
-                moves = moves,
-                evalByPly = evalByPly
-            )
         }
 
         val classifications = mutableMapOf<Int, MoveClassification>()
